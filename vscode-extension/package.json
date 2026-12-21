@@ -1,0 +1,33 @@
+{
+  "name": "toothless-study",
+  "displayName": "Toothless Study Companion",
+  "description": "Connects VS Code (C++, Python, HTML, JS) to your local Toothless AI study buddy with inline hints and live token tracking.",
+  "version": "0.1.0",
+  "publisher": "toothless-local",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "toothless.checkCode", "title": "Toothless: Check Code" },
+      { "command": "toothless.giveHint", "title": "Toothless: Give Hint" },
+      { "command": "toothless.explainCode", "title": "Toothless: Explain Code" },
+      { "command": "toothless.quizMe", "title": "Toothless: Quiz Me" },
+      { "command": "toothless.showStats", "title": "Toothless: Show Token Stats" }
+    ],
+    "keybindings": [
+      { "command": "toothless.checkCode", "key": "ctrl+alt+t", "when": "editorTextFocus" },
+      { "command": "toothless.giveHint", "key": "ctrl+alt+h", "when": "editorTextFocus" },
+      { "command": "toothless.explainCode", "key": "ctrl+alt+e", "when": "editorTextFocus" },
+      { "command": "toothless.quizMe", "key": "ctrl+alt+q", "when": "editorTextFocus" },
+      { "command": "toothless.showStats", "key": "ctrl+alt+s" }
+    ]
+  }
+}

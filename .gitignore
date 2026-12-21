@@ -1,0 +1,21 @@
+# Secrets — NEVER commit your API key!
+.env
+
+# Local databases & logs
+backend/*.db
+backend/*.log
+
+# Python cache & virtual environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Node / Electron (if added later)
+node_modules/
+dist/
+out/
+
+# OS files
+Thumbs.db
+.DS_Store

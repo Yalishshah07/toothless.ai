@@ -1,0 +1,11 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.0
+google-genai>=1.0.0
+python-dotenv>=1.0.1
+pydantic>=2.7.0
+websockets>=13.0
+
+# Optional: uncomment when you're ready for local push-to-talk voice commands
+# faster-whisper>=1.0.3
+# sounddevice>=0.4.6
+# numpy>=1.26.0

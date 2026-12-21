@@ -1,0 +1,642 @@
+"""Toothless — Compact Edge-Peeking Desktop Pet (v0.4 - Nightscale Pixel Strips).
+
+Features:
+- Uses crisp 128px transparent Nightscale sprite strips (NEAREST scaling, zero blur)
+- Peeks from the absolute RIGHT border of the screen using animated peek_side frames
+- Hover over Toothless -> slides out + opens compact prompt bar (Write order, Mic, App, Mute, X)
+- Mouse leaves (and not typing) -> slides back to peek at the border
+- Idle for 60s -> Toothless runs & flies playfully around the screen
+- Move mouse or type -> Toothless RUNS back to the right edge (never teleports!)
+- Thought cloud pops up above Toothless for prompt replies & live VS Code checks
+"""
+
+from __future__ import annotations
+
+import asyncio
+import ctypes
+import json
+import os
+import subprocess
+import sys
+import threading
+import tkinter as tk
+import urllib.request
+from pathlib import Path
+
+import numpy as np
+from PIL import Image, ImageOps, ImageTk
+
+try:
+    import websockets
+except ImportError:
+    websockets = None
+
+try:
+    import winsound
+except ImportError:
+    winsound = None
+
+APP_DIR = Path(__file__).resolve().parent
+STRIPS_DIR = APP_DIR / "assets" / "nightscale" / "strips"
+STUDIO_PATH = APP_DIR / "toothless_studio.py"
+API_URL = os.getenv("TOOTHLESS_API_URL", "http://127.0.0.1:8765")
+WS_URL = API_URL.replace("http://", "ws://").replace("https://", "wss://").rstrip("/") + "/ws"
+
+CHROMA_KEY = "#010203"
+
+# HTTYD Night Fury Arcade palette
+BG_PANEL = "#091121"
+BG_INPUT = "#0e1a33"
+BORDER_PLASMA = "#38bdf8"
+TEXT_MAIN = "#e2f1ff"
+TEXT_MUTED = "#7dd3fc"
+BTN_BG = "#102240"
+BTN_HOVER = "#38bdf8"
+BTN_DARK = "#06101f"
+
+IDLE_SECONDS_TO_ROAM = 60
+SPRITE_SIZE = 96
+
+
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+
+
+def get_system_idle_seconds() -> float:
+    """Return seconds since last keyboard or mouse input on Windows."""
+    try:
+        info = _LASTINPUTINFO()
+        info.cbSize = ctypes.sizeof(_LASTINPUTINFO)
+        if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+            millis = ctypes.windll.kernel32.GetTickCount() - info.dwTime
+            return max(0.0, millis / 1000.0)
+    except Exception:
+        pass
+    return 0.0
+
+
+def _enable_hidpi() -> None:
+    """Prevent Windows from blurry-upscaling Tkinter windows on 125%/150% displays."""
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+
+def play_sfx(tones: list[tuple[int, int]], muted: bool) -> None:
+    if muted or winsound is None:
+        return
+
+    def _run() -> None:
+        for freq, ms in tones:
+            try:
+                winsound.Beep(max(37, min(32767, freq)), ms)
+            except Exception:
+                break
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _load_strip(
+    filename: str,
+    frames: int,
+    size: int = SPRITE_SIZE,
+    flip: bool = False,
+    trim_right_empty: bool = False,
+) -> list[ImageTk.PhotoImage]:
+    """Slice a horizontal 128px sprite strip into crisp chroma-keyed PhotoImages."""
+    path = STRIPS_DIR / filename
+    if not path.exists():
+        return []
+    sheet = Image.open(path).convert("RGBA")
+    fw = sheet.width // frames
+    fh = sheet.height
+    out: list[ImageTk.PhotoImage] = []
+    for i in range(frames):
+        cell = sheet.crop((i * fw, 0, (i + 1) * fw, fh))
+        if flip:
+            cell = ImageOps.mirror(cell)
+        if size != fw:
+            cell = cell.resize((size, size), Image.Resampling.NEAREST)
+        if trim_right_empty:
+            # Keep only the right portion where peek_side dragon actually sits
+            cell = cell.crop((int(size * 0.42), 0, size, size))
+        arr = np.asarray(cell, dtype=np.uint8).copy()
+        alpha = arr[:, :, 3]
+        arr[alpha < 120, 3] = 0
+        arr[alpha >= 120, 3] = 255
+        clean = Image.fromarray(arr, mode="RGBA")
+        canvas = Image.new("RGB", clean.size, (1, 2, 3))
+        canvas.paste(clean, (0, 0), mask=clean.split()[3])
+        out.append(ImageTk.PhotoImage(canvas))
+    return out
+
+
+class ToothlessPet:
+    def __init__(self) -> None:
+        self.root = tk.Tk()
+        self.root.title("Toothless")
+        self.root.overrideredirect(True)
+        self.root.attributes("-topmost", True)
+        self.root.configure(bg=CHROMA_KEY)
+        try:
+            self.root.attributes("-transparentcolor", CHROMA_KEY)
+        except Exception:
+            pass
+
+        self.sw = self.root.winfo_screenwidth()
+        self.sh = self.root.winfo_screenheight()
+
+        self.muted = False
+        self.sleeping = False
+        self.mood = "peek"
+        self.panel_open = False
+        self.reply_visible = False
+        self.roaming = False
+        self.returning = False
+
+        # Anchor Y near lower-right edge
+        self.home_y = max(120, self.sh - 240)
+        self.roam_x = float(self.sw - SPRITE_SIZE - 20)
+        self.roam_y = float(self.home_y)
+        self.roam_dx = -4.5
+        self.roam_dy = -1.5
+
+        self._strips: dict[str, list[ImageTk.PhotoImage]] = {}
+        self._frame_idx = 0
+        self._hide_after_id: str | None = None
+        self._reply_after_id: str | None = None
+        self._drag_y_offset = 0
+
+        self._load_all_strips()
+        self._build_ui()
+        self._snap_to_edge(peeking=True)
+        self._animate_sprite()
+        self._start_idle_watcher()
+        self._start_ws_listener()
+
+    def _load_all_strips(self) -> None:
+        # Mirror peek_side so Toothless peeks cleanly from the RIGHT screen border
+        self._strips["peek"] = _load_strip("peek_side_128px_4f.png", 4, flip=True, trim_right_empty=True)
+        self._strips["idle"] = _load_strip("idle_128px_5f.png", 5)
+        self._strips["happy"] = _load_strip("happy_128px_4f.png", 4)
+        self._strips["thinking"] = _load_strip("thinking_128px_4f.png", 4)
+        self._strips["hint"] = _load_strip("silly_128px_5f.png", 5)
+        self._strips["error"] = _load_strip("angry_128px_4f.png", 4)
+        self._strips["sad"] = _load_strip("sad_128px_4f.png", 4)
+        self._strips["sleep"] = _load_strip("sleep_128px_5f.png", 5)
+        self._strips["run_r"] = _load_strip("run_128px_4f.png", 4, flip=False)
+        self._strips["run_l"] = _load_strip("run_128px_4f.png", 4, flip=True)
+        self._strips["zoom_r"] = _load_strip("zoomies_128px_4f.png", 4, flip=False)
+        self._strips["zoom_l"] = _load_strip("zoomies_128px_4f.png", 4, flip=True)
+
+    def _build_ui(self) -> None:
+        self.wrapper = tk.Frame(self.root, bg=CHROMA_KEY)
+        self.wrapper.pack(padx=2, pady=2)
+
+        # Puffy Night Fury Thought Cloud
+        self.cloud_canvas = tk.Canvas(
+            self.wrapper,
+            width=260,
+            height=110,
+            bg=CHROMA_KEY,
+            highlightthickness=0,
+            bd=0,
+            cursor="hand2",
+        )
+        self.cloud_canvas.bind("<Button-1>", lambda _e: self._hide_toast())
+
+        # Compact hover prompt bar
+        self.bar = tk.Frame(
+            self.wrapper,
+            bg=BG_PANEL,
+            highlightbackground=BORDER_PLASMA,
+            highlightthickness=2,
+            padx=6,
+            pady=5,
+        )
+
+        self.entry = tk.Entry(
+            self.bar,
+            width=19,
+            bg=BG_INPUT,
+            fg=TEXT_MUTED,
+            insertbackground=BORDER_PLASMA,
+            relief="flat",
+            font=("Segoe UI", 8),
+        )
+        self.entry.pack(side="left", ipady=3, padx=(0, 4))
+        self.entry.insert(0, "Write order...")
+        self.entry.bind("<FocusIn>", self._on_entry_focus_in)
+        self.entry.bind("<FocusOut>", self._on_entry_focus_out)
+        self.entry.bind("<Return>", self._on_send_order)
+
+        self.mic_btn = self._make_btn("🎤", self._on_mic)
+        self.mic_btn.pack(side="left", padx=1)
+
+        self.app_btn = self._make_btn("⊞", self._open_studio)
+        self.app_btn.pack(side="left", padx=1)
+
+        self.mute_btn = self._make_btn("🔊", self._toggle_mute)
+        self.mute_btn.pack(side="left", padx=1)
+
+        self.close_btn = self._make_btn("✕", self.root.destroy)
+        self.close_btn.pack(side="left", padx=(1, 0))
+
+        # Sprite container anchored right so Toothless peeks cleanly from the edge
+        self.sprite_box = tk.Frame(self.wrapper, bg=CHROMA_KEY)
+        self.sprite_box.pack(side="bottom", anchor="e")
+        self.sprite_label = tk.Label(self.sprite_box, bg=CHROMA_KEY, cursor="hand2", bd=0)
+        self.sprite_label.pack(anchor="e")
+
+        self.sprite_label.bind("<ButtonPress-1>", self._start_drag_y)
+        self.sprite_label.bind("<B1-Motion>", self._on_drag_y)
+        self.sprite_label.bind("<Double-Button-1>", lambda _e: self._open_studio())
+        self.sprite_label.bind("<Button-3>", self._show_menu)
+
+        for w in (
+            self.wrapper,
+            self.sprite_box,
+            self.sprite_label,
+            self.bar,
+            self.entry,
+            self.mic_btn,
+            self.app_btn,
+            self.mute_btn,
+            self.close_btn,
+        ):
+            w.bind("<Enter>", self._on_enter)
+            w.bind("<Leave>", self._on_leave)
+
+        self.menu = tk.Menu(
+            self.root,
+            tearoff=0,
+            bg=BG_PANEL,
+            fg=TEXT_MAIN,
+            activebackground=BTN_HOVER,
+            activeforeground=BTN_DARK,
+        )
+        self.menu.add_command(label="Open Toothless App", command=self._open_studio)
+        self.menu.add_command(label="Toggle Sleep", command=self._toggle_sleep)
+        self.menu.add_command(label="Toggle Mute", command=self._toggle_mute)
+        self.menu.add_separator()
+        self.menu.add_command(label="Quit Toothless", command=self.root.destroy)
+
+    def _make_btn(self, text: str, cmd: object) -> tk.Button:
+        return tk.Button(
+            self.bar,
+            text=text,
+            command=cmd,  # type: ignore[arg-type]
+            bg=BTN_BG,
+            fg=TEXT_MAIN,
+            activebackground=BTN_HOVER,
+            activeforeground=BTN_DARK,
+            relief="flat",
+            bd=0,
+            font=("Segoe UI", 8),
+            padx=5,
+            pady=2,
+            cursor="hand2",
+        )
+
+    def _current_strip_key(self) -> str:
+        if self.returning:
+            return "zoom_r" if (self.sw - SPRITE_SIZE - 10) >= self.roam_x else "zoom_l"
+        if self.roaming:
+            return "run_r" if self.roam_dx >= 0 else "run_l"
+        if self.sleeping:
+            return "sleep"
+        if self.mood in self._strips and self._strips[self.mood]:
+            return self.mood
+        return "idle"
+
+    def _animate_sprite(self) -> None:
+        key = self._current_strip_key()
+        frames = self._strips.get(key) or self._strips.get("idle") or []
+        if frames:
+            self.sprite_label.configure(image=frames[self._frame_idx % len(frames)])
+            self._frame_idx += 1
+
+        delay_ms = 125 if (self.roaming or self.returning) else 220
+        self.root.after(delay_ms, self._animate_sprite)
+
+    def _snap_to_edge(self, peeking: bool) -> None:
+        if self.roaming or self.returning:
+            return
+        if peeking and not self.panel_open and not self.reply_visible:
+            self.mood = "sleep" if self.sleeping else "peek"
+            frames = self._strips.get(self.mood) or []
+            if frames:
+                self.sprite_label.configure(image=frames[0])
+            self.root.update_idletasks()
+            w = self.root.winfo_reqwidth()
+            h = self.root.winfo_reqheight()
+            x = self.sw - w
+            y = min(self.sh - h - 10, max(10, self.home_y - h + SPRITE_SIZE))
+            self.root.geometry(f"+{x}+{y}")
+        else:
+            if not self.sleeping and self.mood == "peek":
+                self.mood = "idle"
+            frames = self._strips.get(self.mood) or []
+            if frames:
+                self.sprite_label.configure(image=frames[0])
+            self.root.update_idletasks()
+            w = self.root.winfo_reqwidth()
+            h = self.root.winfo_reqheight()
+            x = self.sw - w - 10
+            y = min(self.sh - h - 10, max(10, self.home_y - h + SPRITE_SIZE))
+            self.root.geometry(f"+{x}+{y}")
+
+    def _show_panel(self) -> None:
+        if self.roaming:
+            self._begin_run_back()
+            return
+        if self.returning:
+            return
+        if self._hide_after_id:
+            self.root.after_cancel(self._hide_after_id)
+            self._hide_after_id = None
+        if not self.panel_open:
+            self.bar.pack(side="top", before=self.sprite_box, pady=(0, 3), anchor="e")
+            self.panel_open = True
+            self.mood = "idle"
+            self._snap_to_edge(peeking=False)
+
+    def _schedule_hide(self) -> None:
+        if self._hide_after_id:
+            self.root.after_cancel(self._hide_after_id)
+        self._hide_after_id = self.root.after(700, self._maybe_hide_panel)
+
+    def _maybe_hide_panel(self) -> None:
+        self._hide_after_id = None
+        if self.root.focus_get() is self.entry:
+            return
+        if self.panel_open:
+            self.bar.pack_forget()
+            self.panel_open = False
+        if not self.reply_visible:
+            self.mood = "peek"
+            self._snap_to_edge(peeking=True)
+
+    def _draw_thought_cloud(self, message: str) -> None:
+        c = self.cloud_canvas
+        c.delete("all")
+        tmp = c.create_text(130, 44, text=message, width=190, font=("Segoe UI", 8), justify="center", fill=TEXT_MAIN)
+        bbox = c.bbox(tmp)
+        text_h = (bbox[3] - bbox[1]) if bbox else 32
+        c.delete(tmp)
+
+        box_h = max(56, min(148, text_h + 30))
+        total_h = box_h + 28
+        c.configure(width=260, height=total_h)
+        x0, y0, x1, y1 = 20, 12, 240, 12 + box_h
+
+        puffs = [
+            (x0 - 8, y0 + 8, x0 + 34, y1 - 8),
+            (x1 - 34, y0 + 8, x1 + 8, y1 - 8),
+            (x0 + 16, y0 - 9, x0 + 86, y0 + 30),
+            (x0 + 74, y0 - 11, x0 + 150, y0 + 30),
+            (x0 + 138, y0 - 8, x1 - 14, y0 + 30),
+            (x0 + 18, y1 - 26, x0 + 88, y1 + 8),
+            (x0 + 76, y1 - 26, x0 + 152, y1 + 9),
+            (x0 + 138, y1 - 26, x1 - 16, y1 + 8),
+        ]
+        for px0, py0, px1, py1 in puffs:
+            c.create_oval(px0 - 2, py0 - 2, px1 + 2, py1 + 2, fill=BORDER_PLASMA, outline="")
+        c.create_rectangle(x0 + 10, y0 + 8, x1 - 10, y1 - 8, fill=BORDER_PLASMA, outline="")
+        for px0, py0, px1, py1 in puffs:
+            c.create_oval(px0, py0, px1, py1, fill=BG_PANEL, outline="")
+        c.create_rectangle(x0 + 10, y0 + 8, x1 - 10, y1 - 8, fill=BG_PANEL, outline="")
+
+        c.create_oval(192, y1 + 5, 208, y1 + 19, fill=BG_PANEL, outline=BORDER_PLASMA, width=2)
+        c.create_oval(206, y1 + 19, 216, y1 + 28, fill=BG_PANEL, outline=BORDER_PLASMA, width=2)
+
+        c.create_text(x1 - 14, y0 + 8, text="×", fill=TEXT_MUTED, font=("Segoe UI", 9, "bold"))
+        c.create_text(130, (y0 + y1) // 2 + 2, text=message, width=190, fill=TEXT_MAIN, font=("Segoe UI", 8), justify="center")
+
+    def _show_toast(self, message: str, mood: str = "happy", ms: int = 6000) -> None:
+        self.roaming = False
+        self.returning = False
+        self.mood = mood if mood in self._strips else "happy"
+        self._draw_thought_cloud(message)
+        if not self.reply_visible:
+            anchor = self.bar if self.panel_open else self.sprite_box
+            self.cloud_canvas.pack(side="top", before=anchor, pady=(0, 2), anchor="e")
+            self.reply_visible = True
+        self._snap_to_edge(peeking=False)
+        if self._reply_after_id:
+            self.root.after_cancel(self._reply_after_id)
+        self._reply_after_id = self.root.after(ms, self._hide_toast)
+
+    def _hide_toast(self) -> None:
+        self._reply_after_id = None
+        if self.reply_visible:
+            self.cloud_canvas.pack_forget()
+            self.reply_visible = False
+        if not self.panel_open:
+            self.mood = "peek"
+            self._snap_to_edge(peeking=True)
+
+    # ---- Idle 60s roaming & smooth run-back ----
+    def _start_idle_watcher(self) -> None:
+        idle_s = get_system_idle_seconds()
+        if not self.roaming and not self.returning:
+            if idle_s >= IDLE_SECONDS_TO_ROAM and not self.panel_open and not self.reply_visible and not self.sleeping:
+                self._start_roaming()
+        elif self.roaming and not self.returning:
+            if idle_s < 1.0:
+                self._begin_run_back()
+        self.root.after(450, self._start_idle_watcher)
+
+    def _start_roaming(self) -> None:
+        self.roaming = True
+        self.returning = False
+        self.roam_x = float(self.sw - SPRITE_SIZE - 20)
+        self.roam_y = float(max(80, min(self.sh - SPRITE_SIZE - 80, self.home_y)))
+        self.roam_dx = -4.5
+        self.roam_dy = -1.4
+        self._tick_roam()
+
+    def _begin_run_back(self) -> None:
+        """Toothless runs smoothly back to the right border instead of teleporting!"""
+        if not self.roaming:
+            return
+        self.roaming = False
+        self.returning = True
+        self._tick_return()
+
+    def _tick_roam(self) -> None:
+        if not self.roaming:
+            return
+        self.roam_x += self.roam_dx
+        self.roam_y += self.roam_dy
+        if self.roam_x <= 24:
+            self.roam_dx = abs(self.roam_dx)
+        elif self.roam_x >= self.sw - SPRITE_SIZE - 24:
+            self.roam_dx = -abs(self.roam_dx)
+        if self.roam_y <= 40:
+            self.roam_dy = abs(self.roam_dy)
+        elif self.roam_y >= self.sh - SPRITE_SIZE - 75:
+            self.roam_dy = -abs(self.roam_dy)
+
+        self.root.geometry(f"+{int(self.roam_x)}+{int(self.roam_y)}")
+        self.root.after(33, self._tick_roam)
+
+    def _tick_return(self) -> None:
+        if not self.returning:
+            return
+        target_x = float(self.sw - SPRITE_SIZE)
+        target_y = float(max(10, min(self.sh - SPRITE_SIZE - 10, self.home_y)))
+        dx = target_x - self.roam_x
+        dy = target_y - self.roam_y
+        dist = (dx * dx + dy * dy) ** 0.5
+        speed = 16.0  # Brisk scamper back to the edge!
+
+        if dist <= speed:
+            self.returning = False
+            self.mood = "peek"
+            self._snap_to_edge(peeking=not self.panel_open and not self.reply_visible)
+            return
+
+        self.roam_x += (dx / dist) * speed
+        self.roam_y += (dy / dist) * speed
+        self.root.geometry(f"+{int(self.roam_x)}+{int(self.roam_y)}")
+        self.root.after(25, self._tick_return)
+
+    # ---- Events ----
+    def _on_enter(self, _e: tk.Event) -> None:
+        self._show_panel()
+
+    def _on_leave(self, _e: tk.Event) -> None:
+        self._schedule_hide()
+
+    def _on_entry_focus_in(self, _e: tk.Event) -> None:
+        if self.entry.get() == "Write order...":
+            self.entry.delete(0, "end")
+            self.entry.configure(fg=TEXT_MAIN)
+
+    def _on_entry_focus_out(self, _e: tk.Event) -> None:
+        if not self.entry.get().strip():
+            self.entry.insert(0, "Write order...")
+            self.entry.configure(fg=TEXT_MUTED)
+        self._schedule_hide()
+
+    def _on_send_order(self, _e: tk.Event | None = None) -> None:
+        order = self.entry.get().strip()
+        if not order or order == "Write order...":
+            return
+        self.entry.delete(0, "end")
+        self.root.focus_set()
+        play_sfx([(220, 60), (310, 80)], self.muted)
+        self._show_toast("Thinking...", mood="thinking", ms=12000)
+        threading.Thread(target=self._send_to_backend, args=(order,), daemon=True).start()
+
+    def _send_to_backend(self, order: str) -> None:
+        try:
+            payload = json.dumps({
+                "action": "check",
+                "language": "python",
+                "code": "",
+                "question": order,
+                "diagnostics": [],
+            }).encode("utf-8")
+            req = urllib.request.Request(
+                f"{API_URL}/analyze",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=40) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                reply = data.get("result", {}).get("reply", "Done!")
+                mood = data.get("result", {}).get("mood", "happy")
+                if mood not in self._strips:
+                    mood = "happy"
+                self.root.after(0, lambda: self._show_toast(reply, mood=mood, ms=7500))
+        except Exception as exc:
+            self.root.after(0, lambda: self._show_toast(f"Oops: {exc}", mood="error", ms=5000))
+
+    def _on_mic(self) -> None:
+        play_sfx([(460, 65), (600, 80)], self.muted)
+        self._show_toast("Listening (3.5s)...\nSay: check, hint, explain, quiz, stats, mute", mood="hint", ms=4500)
+
+        def _worker() -> None:
+            try:
+                from mic_listener import record_and_send
+                ok, msg = record_and_send(duration=3.5)
+                self.root.after(0, lambda: self._show_toast(msg, mood="happy" if ok else "hint", ms=6000))
+            except Exception as exc:
+                self.root.after(0, lambda: self._show_toast(f"Mic error: {exc}", mood="error", ms=5000))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _open_studio(self) -> None:
+        play_sfx([(380, 60), (540, 85)], self.muted)
+        if STUDIO_PATH.exists():
+            subprocess.Popen([sys.executable.replace("python.exe", "pythonw.exe"), str(STUDIO_PATH)])
+
+    def _toggle_mute(self) -> None:
+        self.muted = not self.muted
+        self.mute_btn.configure(text="🔇" if self.muted else "🔊")
+
+    def _toggle_sleep(self) -> None:
+        self.sleeping = not self.sleeping
+        self._snap_to_edge(peeking=True)
+
+    def _show_menu(self, event: tk.Event) -> None:
+        self.menu.tk_popup(event.x_root, event.y_root)
+
+    def _start_drag_y(self, event: tk.Event) -> None:
+        self._drag_y_offset = event.y_root - self.home_y
+
+    def _on_drag_y(self, event: tk.Event) -> None:
+        self.home_y = max(80, min(self.sh - 110, event.y_root - self._drag_y_offset))
+        self._snap_to_edge(peeking=not self.panel_open and not self.reply_visible)
+
+    def _start_ws_listener(self) -> None:
+        if websockets is None:
+            return
+        threading.Thread(target=lambda: asyncio.run(self._ws_loop()), daemon=True).start()
+
+    async def _ws_loop(self) -> None:
+        while True:
+            try:
+                async with websockets.connect(WS_URL) as ws:  # type: ignore[union-attr]
+                    async for raw in ws:
+                        try:
+                            event = json.loads(raw)
+                        except Exception:
+                            continue
+                        etype = event.get("type")
+                        if etype == "state":
+                            msg = str(event.get("message") or "")
+                            mood = str(event.get("mood") or "thinking")
+                            if msg:
+                                self.root.after(0, lambda m=msg, md=mood: self._show_toast(m, mood=md, ms=9000))
+                        elif etype == "feedback":
+                            result = event.get("result") or {}
+                            tokens = event.get("tokens") or {}
+                            reply = str(result.get("reply") or "Done!")
+                            mood = str(result.get("mood") or "happy")
+                            tok = int(tokens.get("total_tokens", 0) or 0)
+                            if tok > 0:
+                                reply = f"{reply}\n(⚡ {tok} tokens)"
+                            tones = [(520, 65), (720, 90)] if mood == "happy" else [(380, 70), (490, 85)]
+                            self.root.after(0, lambda r=reply, md=mood, t=tones: (play_sfx(t, self.muted), self._show_toast(r, mood=md, ms=9000)))
+                        elif etype == "stats":
+                            msg = str(event.get("message") or "")
+                            if msg:
+                                self.root.after(0, lambda m=msg: self._show_toast(m, mood="hint", ms=6000))
+            except Exception:
+                await asyncio.sleep(4)
+
+    def run(self) -> None:
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    _enable_hidpi()
+    ToothlessPet().run()

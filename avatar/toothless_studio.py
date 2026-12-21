@@ -1,0 +1,766 @@
+"""Toothless Studio — Full HTTYD Night Fury Arcade AI App (Step 2).
+
+Modern AI desktop app layout (sidebar + chat + composer with prompt & mic)
+with an animated Toothless walking along the top rim of the chat box!
+Uses built-in Tkinter + Pillow + SQLite + winsound (zero extra installs).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import tkinter as tk
+import urllib.request
+from datetime import datetime
+from pathlib import Path
+
+from PIL import Image, ImageOps, ImageTk
+
+try:
+    import winsound
+except ImportError:
+    winsound = None
+
+APP_DIR = Path(__file__).resolve().parent
+SPRITES_DIR = APP_DIR / "assets" / "sprites"
+DB_PATH = APP_DIR.parent / "backend" / "toothless.db"
+API_URL = os.getenv("TOOTHLESS_API_URL", "http://127.0.0.1:8765")
+
+# HTTYD Night Fury Arcade Palette
+BG_ROOT = "#050912"
+BG_SIDEBAR = "#080f1d"
+BG_CHAT = "#070c17"
+BG_CARD = "#0c1629"
+BG_USER = "#102341"
+BG_BOT = "#0a1324"
+BG_INPUT = "#0c172b"
+BORDER = "#1e3a5f"
+PLASMA = "#38bdf8"
+PLASMA_SOFT = "#7dd3fc"
+GOLD = "#fbbf24"
+OK = "#34d399"
+TEXT = "#e6f2ff"
+TEXT_DIM = "#8fb3d9"
+DARK = "#050b16"
+
+
+def load_stats() -> tuple[int, int, int, int]:
+    """Return (xp, streak_days, today_tokens, daily_budget)."""
+    if not DB_PATH.exists():
+        return (0, 1, 0, 100_000)
+    try:
+        with sqlite3.connect(DB_PATH) as conn:
+            row = conn.execute("SELECT xp, streak_days FROM study_stats WHERE id = 1").fetchone()
+            xp, streak = (int(row[0]), int(row[1])) if row else (0, 1)
+            tok = conn.execute(
+                "SELECT COALESCE(SUM(total_tokens), 0) FROM token_logs WHERE day = date('now')"
+            ).fetchone()
+            return (xp, streak, int(tok[0]) if tok else 0, 100_000)
+    except Exception:
+        return (0, 1, 0, 100_000)
+
+
+def play_sfx(tones: list[tuple[int, int]], muted: bool) -> None:
+    if muted or winsound is None:
+        return
+
+    def _run() -> None:
+        for freq, ms in tones:
+            try:
+                winsound.Beep(max(37, min(32767, freq)), ms)
+            except Exception:
+                break
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+class ToothlessStudioApp:
+    def __init__(self) -> None:
+        self.root = tk.Tk()
+        self.root.title("Toothless Studio — Night Fury Arcade")
+        self.root.geometry("1040x680")
+        self.root.minsize(820, 540)
+        self.root.configure(bg=BG_ROOT)
+        icon_path = APP_DIR / "assets" / "toothless.ico"
+        if icon_path.exists():
+            try:
+                self.root.iconbitmap(str(icon_path))
+            except Exception:
+                pass
+
+        self.muted = False
+        self.selected_lang = tk.StringVar(value="python")
+        self.selected_mode = tk.StringVar(value="check")
+        self.selected_model = tk.StringVar(value="ollama:qwen2.5-coder:3b")
+        self.available_models = [
+            "ollama:qwen2.5-coder:3b",
+            "gemini-3.8-flash",
+            "gemini-4-helium",
+            "gemini-4-carbon",
+            "gemini-4-hydrogen",
+            "gemini-4-neon",
+            "gemini-4-argon",
+            "gemini-2.5-pro",
+        ]
+        self.sessions: list[dict[str, object]] = [
+            {"title": "New Study Flight", "messages": []}
+        ]
+        self.current_session = 0
+
+        # Walker animation state (Toothless patrolling along the chat box rim)
+        self._walk_sprites_r: list[ImageTk.PhotoImage] = []
+        self._walk_sprites_l: list[ImageTk.PhotoImage] = []
+        self._mood_sprites: dict[str, ImageTk.PhotoImage] = {}
+        self._walker_x = 80
+        self._walker_dir = 1
+        self._walker_frame = 0
+        self._walker_paused_ticks = 0
+        self._walker_mood = "walk"  # walk | thinking | happy | hint | sleep
+        self._walker_item: int | None = None
+        self._bubble_text_item: int | None = None
+        self._canvas_width = 760
+
+        self._load_sprites()
+        self._build_layout()
+        self._refresh_stats()
+        threading.Thread(target=self._fetch_models, daemon=True).start()
+        self._load_saved_history()
+        self._animate_walker()
+
+    def _load_sprites(self) -> None:
+        strips_dir = APP_DIR / "assets" / "nightscale" / "strips"
+
+        def _load_strip_frames(filename: str, count: int, size: int = 72, flip: bool = False) -> list[ImageTk.PhotoImage]:
+            path = strips_dir / filename
+            if not path.exists():
+                return []
+            sheet = Image.open(path).convert("RGBA")
+            fw = sheet.width // count
+            fh = sheet.height
+            frames: list[ImageTk.PhotoImage] = []
+            for i in range(count):
+                cell = sheet.crop((i * fw, 0, (i + 1) * fw, fh))
+                if flip:
+                    cell = ImageOps.mirror(cell)
+                cell = cell.resize((size, size), Image.Resampling.NEAREST)
+                frames.append(ImageTk.PhotoImage(cell))
+            return frames
+
+        # Walking/running cycle frames from crisp Nightscale strips
+        self._walk_sprites_r = _load_strip_frames("run_128px_4f.png", 4, size=72, flip=False)
+        self._walk_sprites_l = _load_strip_frames("run_128px_4f.png", 4, size=72, flip=True)
+
+        for mood, fname, count in (
+            ("idle", "idle_128px_5f.png", 5),
+            ("thinking", "thinking_128px_4f.png", 4),
+            ("happy", "happy_128px_4f.png", 4),
+            ("hint", "silly_128px_5f.png", 5),
+            ("error", "angry_128px_4f.png", 4),
+            ("sleep", "sleep_128px_5f.png", 5),
+        ):
+            frames = _load_strip_frames(fname, count, size=72)
+            if frames:
+                self._mood_sprites[mood] = frames[0]
+
+        # Fallback if walk frames missing
+        if not self._walk_sprites_r and "idle" in self._mood_sprites:
+            self._walk_sprites_r.append(self._mood_sprites["idle"])
+            self._walk_sprites_l.append(self._mood_sprites["idle"])
+
+    def _build_layout(self) -> None:
+        # Left Sidebar (AI app history + HUD)
+        self.sidebar = tk.Frame(self.root, bg=BG_SIDEBAR, width=230, highlightbackground=BORDER, highlightthickness=1)
+        self.sidebar.pack(side="left", fill="y")
+        self.sidebar.pack_propagate(False)
+
+        brand = tk.Frame(self.sidebar, bg=BG_SIDEBAR, padx=14, pady=14)
+        brand.pack(fill="x")
+        tk.Label(
+            brand,
+            text="TOOTHLESS",
+            bg=BG_SIDEBAR,
+            fg=PLASMA,
+            font=("Consolas", 14, "bold"),
+        ).pack(anchor="w")
+        tk.Label(
+            brand,
+            text="NIGHT FURY ARCADE",
+            bg=BG_SIDEBAR,
+            fg=TEXT_DIM,
+            font=("Consolas", 7, "bold"),
+        ).pack(anchor="w")
+
+        new_btn = tk.Button(
+            self.sidebar,
+            text="+  NEW FLIGHT",
+            command=self._new_session,
+            bg="#0e2240",
+            fg=TEXT,
+            activebackground=PLASMA,
+            activeforeground=DARK,
+            relief="flat",
+            font=("Consolas", 9, "bold"),
+            pady=8,
+            cursor="hand2",
+            highlightbackground=PLASMA,
+            highlightthickness=1,
+        )
+        new_btn.pack(fill="x", padx=14, pady=(0, 12))
+
+        tk.Label(
+            self.sidebar,
+            text="RECENT FLIGHTS",
+            bg=BG_SIDEBAR,
+            fg=TEXT_DIM,
+            font=("Consolas", 7, "bold"),
+            padx=14,
+        ).pack(anchor="w")
+
+        self.history_list = tk.Frame(self.sidebar, bg=BG_SIDEBAR, padx=10, pady=6)
+        self.history_list.pack(fill="both", expand=True)
+        self._render_history()
+
+        # Model Dropdown Card (right above HUD)
+        model_card = tk.Frame(
+            self.sidebar, bg=BG_CARD, highlightbackground=PLASMA, highlightthickness=1, padx=10, pady=8
+        )
+        model_card.pack(fill="x", padx=10, pady=(0, 8))
+        tk.Label(
+            model_card,
+            text="DRAGON BRAIN (MODEL)",
+            bg=BG_CARD,
+            fg=PLASMA_SOFT,
+            font=("Consolas", 7, "bold"),
+        ).pack(anchor="w", pady=(0, 4))
+
+        self.model_menu = tk.OptionMenu(
+            model_card,
+            self.selected_model,
+            *self.available_models,
+            command=self._on_model_change,
+        )
+        self.model_menu.configure(
+            bg=BG_SIDEBAR,
+            fg=TEXT,
+            activebackground=PLASMA,
+            activeforeground=DARK,
+            highlightthickness=1,
+            highlightbackground=BORDER,
+            relief="flat",
+            font=("Consolas", 8, "bold"),
+            anchor="w",
+        )
+        self.model_menu["menu"].configure(
+            bg=BG_SIDEBAR,
+            fg=TEXT,
+            activebackground=PLASMA,
+            activeforeground=DARK,
+            font=("Consolas", 8),
+        )
+        self.model_menu.pack(fill="x")
+
+        # Bottom HUD card in sidebar (XP + Streak + Token Meter)
+        hud = tk.Frame(self.sidebar, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=10)
+        hud.pack(fill="x", padx=10, pady=10)
+
+        self.hud_xp = tk.Label(hud, text="★ 0 XP  •  1D", bg=BG_CARD, fg=GOLD, font=("Consolas", 9, "bold"))
+        self.hud_xp.pack(anchor="w")
+
+        self.hud_tokens = tk.Label(
+            hud,
+            text="TOKENS: 0 / 100,000",
+            bg=BG_CARD,
+            fg=PLASMA_SOFT,
+            font=("Consolas", 7, "bold"),
+        )
+        self.hud_tokens.pack(anchor="w", pady=(6, 3))
+
+        self.token_bar_canvas = tk.Canvas(hud, height=8, bg=BG_ROOT, highlightthickness=1, highlightbackground=BORDER)
+        self.token_bar_canvas.pack(fill="x")
+        self.token_bar_fill = self.token_bar_canvas.create_rectangle(0, 0, 6, 8, fill=PLASMA, width=0)
+
+        self.mute_btn = tk.Button(
+            hud,
+            text="🔊  SFX ON",
+            command=self._toggle_mute,
+            bg=BG_SIDEBAR,
+            fg=TEXT_DIM,
+            activebackground=PLASMA,
+            activeforeground=DARK,
+            relief="flat",
+            font=("Consolas", 8, "bold"),
+            pady=4,
+            cursor="hand2",
+        )
+        self.mute_btn.pack(fill="x", pady=(8, 0))
+
+        # Main Area
+        main = tk.Frame(self.root, bg=BG_ROOT)
+        main.pack(side="left", fill="both", expand=True)
+
+        # Top Control Bar (Language + Study Mode pills)
+        topbar = tk.Frame(main, bg=BG_SIDEBAR, height=48, highlightbackground=BORDER, highlightthickness=1)
+        topbar.pack(fill="x")
+        topbar.pack_propagate(False)
+
+        lang_wrap = tk.Frame(topbar, bg=BG_SIDEBAR)
+        lang_wrap.pack(side="left", padx=14, pady=9)
+        tk.Label(lang_wrap, text="LANG:", bg=BG_SIDEBAR, fg=TEXT_DIM, font=("Consolas", 8, "bold")).pack(
+            side="left", padx=(0, 6)
+        )
+        self._lang_btns: dict[str, tk.Button] = {}
+        for code, label in (("cpp", "C++"), ("python", "Python"), ("html", "HTML"), ("javascript", "JS")):
+            b = tk.Button(
+                lang_wrap,
+                text=label,
+                command=lambda c=code: self._set_lang(c),
+                relief="flat",
+                font=("Consolas", 8, "bold"),
+                padx=9,
+                pady=3,
+                cursor="hand2",
+            )
+            b.pack(side="left", padx=2)
+            self._lang_btns[code] = b
+
+        mode_wrap = tk.Frame(topbar, bg=BG_SIDEBAR)
+        mode_wrap.pack(side="right", padx=14, pady=9)
+        tk.Label(mode_wrap, text="MODE:", bg=BG_SIDEBAR, fg=TEXT_DIM, font=("Consolas", 8, "bold")).pack(
+            side="left", padx=(0, 6)
+        )
+        self._mode_btns: dict[str, tk.Button] = {}
+        for code, label in (("check", "Check"), ("hint", "Hint"), ("explain", "Explain"), ("quiz", "Quiz")):
+            b = tk.Button(
+                mode_wrap,
+                text=label,
+                command=lambda c=code: self._set_mode(c),
+                relief="flat",
+                font=("Consolas", 8, "bold"),
+                padx=9,
+                pady=3,
+                cursor="hand2",
+            )
+            b.pack(side="left", padx=2)
+            self._mode_btns[code] = b
+
+        self._style_pills()
+
+        # Chat Scroll Area (with subtle arcade card border)
+        chat_outer = tk.Frame(main, bg=BG_CHAT, highlightbackground=PLASMA, highlightthickness=1)
+        chat_outer.pack(fill="both", expand=True, padx=14, pady=(12, 0))
+
+        self.chat_canvas = tk.Canvas(chat_outer, bg=BG_CHAT, highlightthickness=0, bd=0)
+        scrollbar = tk.Scrollbar(chat_outer, orient="vertical", command=self.chat_canvas.yview)
+        self.chat_inner = tk.Frame(self.chat_canvas, bg=BG_CHAT)
+
+        self.chat_inner.bind(
+            "<Configure>",
+            lambda _e: self.chat_canvas.configure(scrollregion=self.chat_canvas.bbox("all")),
+        )
+        self._chat_window = self.chat_canvas.create_window((0, 0), window=self.chat_inner, anchor="nw")
+        self.chat_canvas.bind(
+            "<Configure>",
+            lambda e: self.chat_canvas.itemconfigure(self._chat_window, width=e.width),
+        )
+        self.chat_canvas.configure(yscrollcommand=scrollbar.set)
+        self.chat_canvas.pack(side="left", fill="both", expand=True)
+        scrollbar.pack(side="right", fill="y")
+        self.chat_canvas.bind_all(
+            "<MouseWheel>",
+            lambda e: self.chat_canvas.yview_scroll(int(-1 * (e.delta / 120)), "units"),
+        )
+
+        # Animated Toothless Stage — walks right across the TOP of the prompt/composer box!
+        self.walk_canvas = tk.Canvas(main, height=74, bg=BG_ROOT, highlightthickness=0, bd=0)
+        self.walk_canvas.pack(fill="x", padx=14, pady=(2, 0))
+        self.walk_canvas.bind("<Configure>", lambda e: setattr(self, "_canvas_width", max(200, e.width)))
+        self.walk_canvas.create_line(0, 72, 2000, 72, fill=PLASMA, width=2)
+
+        if self._walk_sprites_r:
+            self._walker_item = self.walk_canvas.create_image(
+                self._walker_x, 40, image=self._walk_sprites_r[0]
+            )
+        self._bubble_text_item = self.walk_canvas.create_text(
+            self._walker_x,
+            12,
+            text="",
+            fill=PLASMA_SOFT,
+            font=("Consolas", 8, "bold"),
+        )
+
+        # Bottom Composer (Prompt box + Mic + Send)
+        composer = tk.Frame(main, bg=BG_CARD, highlightbackground=PLASMA, highlightthickness=2, padx=10, pady=8)
+        composer.pack(fill="x", padx=14, pady=(0, 12))
+
+        self.input_box = tk.Text(
+            composer,
+            height=3,
+            bg=BG_INPUT,
+            fg=TEXT,
+            insertbackground=PLASMA,
+            relief="flat",
+            font=("Segoe UI", 10),
+            wrap="word",
+            padx=8,
+            pady=6,
+        )
+        self.input_box.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.input_box.bind("<Return>", self._on_enter_send)
+
+        btns = tk.Frame(composer, bg=BG_CARD)
+        btns.pack(side="right", fill="y")
+
+        mic_btn = tk.Button(
+            btns,
+            text="🎤 MIC",
+            command=self._on_mic,
+            bg="#102240",
+            fg=TEXT,
+            activebackground=PLASMA,
+            activeforeground=DARK,
+            relief="flat",
+            font=("Consolas", 8, "bold"),
+            padx=10,
+            pady=6,
+            cursor="hand2",
+        )
+        mic_btn.pack(fill="x", pady=(0, 5))
+
+        send_btn = tk.Button(
+            btns,
+            text="SEND ▶",
+            command=self._on_send,
+            bg=PLASMA,
+            fg=DARK,
+            activebackground=PLASMA_SOFT,
+            activeforeground=DARK,
+            relief="flat",
+            font=("Consolas", 9, "bold"),
+            padx=12,
+            pady=6,
+            cursor="hand2",
+        )
+        send_btn.pack(fill="x")
+
+    def _style_pills(self) -> None:
+        for code, b in self._lang_btns.items():
+            active = code == self.selected_lang.get()
+            b.configure(bg=PLASMA if active else "#10203a", fg=DARK if active else TEXT_DIM)
+        for code, b in self._mode_btns.items():
+            active = code == self.selected_mode.get()
+            b.configure(bg=GOLD if active else "#10203a", fg=DARK if active else TEXT_DIM)
+
+    def _set_lang(self, code: str) -> None:
+        self.selected_lang.set(code)
+        self._style_pills()
+        self._set_walker_status(f"{code.upper()} ready!", "happy", ticks=14)
+
+    def _set_mode(self, code: str) -> None:
+        self.selected_mode.set(code)
+        self._style_pills()
+        self._set_walker_status(f"Mode: {code.upper()}", "hint", ticks=14)
+
+    def _render_history(self) -> None:
+        for child in self.history_list.winfo_children():
+            child.destroy()
+        for idx, s in enumerate(self.sessions):
+            active = idx == self.current_session
+            btn = tk.Button(
+                self.history_list,
+                text=f"▸  {s['title']}",
+                command=lambda i=idx: self._switch_session(i),
+                bg="#122444" if active else BG_SIDEBAR,
+                fg=PLASMA_SOFT if active else TEXT_DIM,
+                activebackground="#17305a",
+                activeforeground=TEXT,
+                relief="flat",
+                anchor="w",
+                font=("Segoe UI", 9),
+                padx=8,
+                pady=6,
+                cursor="hand2",
+            )
+            btn.pack(fill="x", pady=2)
+
+    def _new_session(self) -> None:
+        num = len(self.sessions) + 1
+        self.sessions.append({"title": f"Flight #{num}", "messages": []})
+        self.current_session = len(self.sessions) - 1
+        self._render_history()
+        self._reload_chat_messages()
+        self._set_walker_status("Fresh flight!", "happy", ticks=16)
+
+    def _switch_session(self, idx: int) -> None:
+        self.current_session = idx
+        self._render_history()
+        self._reload_chat_messages()
+
+    def _reload_chat_messages(self) -> None:
+        for child in self.chat_inner.winfo_children():
+            child.destroy()
+        msgs = self.sessions[self.current_session]["messages"]
+        assert isinstance(msgs, list)
+        for m in msgs:
+            self._render_bubble(m["role"], m["text"], m.get("tokens", 0), m.get("model", ""))
+
+    def _add_message(self, role: str, text: str, tokens: int = 0, model: str = "") -> None:
+        msgs = self.sessions[self.current_session]["messages"]
+        assert isinstance(msgs, list)
+        msgs.append({"role": role, "text": text, "tokens": tokens, "model": model})
+        if role == "user" and len(msgs) <= 2:
+            title = text.strip().replace("\n", " ")[:22]
+            self.sessions[self.current_session]["title"] = title or "Study Flight"
+            self._render_history()
+        self._render_bubble(role, text, tokens, model)
+
+    def _render_bubble(self, role: str, text: str, tokens: int = 0, model: str = "") -> None:
+        is_user = role == "user"
+        row = tk.Frame(self.chat_inner, bg=BG_CHAT, padx=14, pady=6)
+        row.pack(fill="x")
+
+        card = tk.Frame(
+            row,
+            bg=BG_USER if is_user else BG_BOT,
+            highlightbackground=BORDER if is_user else PLASMA,
+            highlightthickness=1,
+            padx=12,
+            pady=9,
+        )
+        card.pack(side="right" if is_user else "left", anchor="e" if is_user else "w")
+
+        stamp = datetime.now().strftime("%H:%M")
+        meta = f"YOU  •  {stamp}" if is_user else f"TOOTHLESS  •  {stamp}"
+        if model and not is_user:
+            meta += f"  •  {model}"
+        if tokens > 0:
+            meta += f"  •  ⚡ {tokens} tokens"
+        tk.Label(
+            card,
+            text=meta,
+            bg=BG_USER if is_user else BG_BOT,
+            fg=GOLD if is_user else PLASMA_SOFT,
+            font=("Consolas", 7, "bold"),
+        ).pack(anchor="w", pady=(0, 3))
+
+        tk.Label(
+            card,
+            text=text,
+            bg=BG_USER if is_user else BG_BOT,
+            fg=TEXT,
+            font=("Segoe UI", 10),
+            justify="left",
+            wraplength=580,
+        ).pack(anchor="w")
+
+        self.root.after(40, lambda: self.chat_canvas.yview_moveto(1.0))
+
+    def _on_enter_send(self, event: tk.Event) -> str | None:
+        if event.state & 0x0001:  # Shift+Enter inserts newline
+            return None
+        self._on_send()
+        return "break"
+
+    def _on_send(self) -> None:
+        text = self.input_box.get("1.0", "end").strip()
+        if not text:
+            return
+        self.input_box.delete("1.0", "end")
+        self._add_message("user", text)
+        play_sfx([(260, 60), (360, 75)], self.muted)
+        self._set_walker_status("Thinking...", "thinking", ticks=40)
+        threading.Thread(target=self._call_backend, args=(text,), daemon=True).start()
+
+    def _load_saved_history(self) -> None:
+        loaded: list[dict[str, object]] = []
+        if DB_PATH.exists():
+            try:
+                with sqlite3.connect(DB_PATH) as conn:
+                    conn.row_factory = sqlite3.Row
+                    rows = conn.execute(
+                        "SELECT role, content, model, tokens FROM chat_messages ORDER BY id ASC LIMIT 80"
+                    ).fetchall()
+                    loaded = [dict(r) for r in rows]
+            except Exception:
+                loaded = []
+
+        if loaded:
+            self.sessions[0]["title"] = "Saved Code Checks"
+            for r in loaded:
+                self._add_message(
+                    str(r.get("role") or "toothless"),
+                    str(r.get("content") or ""),
+                    tokens=int(r.get("tokens") or 0),
+                    model=str(r.get("model") or ""),
+                )
+            self._render_history()
+        else:
+            self._add_message(
+                "toothless",
+                "Hey! I'm Toothless — your Night Fury coding buddy.\n"
+                "All your VS Code checks, errors, and chats save right here automatically!",
+                tokens=0,
+            )
+
+    def _fetch_models(self) -> None:
+        try:
+            with urllib.request.urlopen(f"{API_URL}/models", timeout=8) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                models = data.get("models") or []
+                current = data.get("current") or ""
+                if models:
+                    self.root.after(0, lambda: self._update_model_menu(models, current))
+        except Exception:
+            pass
+
+    def _update_model_menu(self, models: list[str], current: str) -> None:
+        self.available_models = models
+        menu = self.model_menu["menu"]
+        menu.delete(0, "end")
+        for name in models:
+            menu.add_command(
+                label=name,
+                command=lambda n=name: (self.selected_model.set(n), self._on_model_change(n)),
+            )
+        if current and current in models:
+            self.selected_model.set(current)
+        elif models:
+            self.selected_model.set(models[0])
+
+    def _on_model_change(self, model_name: str) -> None:
+        self._set_walker_status(f"Brain: {model_name}", "happy", ticks=16)
+
+        def _post() -> None:
+            try:
+                payload = json.dumps({"model": model_name}).encode("utf-8")
+                req = urllib.request.Request(
+                    f"{API_URL}/model",
+                    data=payload,
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(req, timeout=5)
+            except Exception:
+                pass
+
+        threading.Thread(target=_post, daemon=True).start()
+
+    def _call_backend(self, text: str) -> None:
+        lang = self.selected_lang.get()
+        mode = self.selected_mode.get()
+        model = self.selected_model.get()
+        try:
+            payload = json.dumps(
+                {
+                    "action": mode,
+                    "language": lang,
+                    "code": text,
+                    "question": text,
+                    "diagnostics": [],
+                    "model": model,
+                }
+            ).encode("utf-8")
+            req = urllib.request.Request(
+                f"{API_URL}/analyze",
+                data=payload,
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=30) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                reply = data.get("result", {}).get("reply", "Done!")
+                mood = data.get("result", {}).get("mood", "happy")
+                tokens_info = data.get("tokens", {})
+                tokens = int(tokens_info.get("total_tokens", 0) or 0)
+                used_model = str(tokens_info.get("model", model))
+                self.root.after(0, lambda: self._finish_reply(reply, mood, tokens, used_model))
+        except Exception as exc:
+            est = max(1, len(text) // 4)
+            reply = (
+                f"Backend not reachable ({exc}).\n"
+                f"Run Start_All.bat or Run_Backend.bat to use {model}! (~{est} est. tokens)"
+            )
+            self.root.after(0, lambda: self._finish_reply(reply, "hint", est, model))
+
+    def _finish_reply(self, reply: str, mood: str, tokens: int, model: str = "") -> None:
+        self._add_message("toothless", reply, tokens=tokens, model=model)
+        self._refresh_stats()
+        m = mood if mood in self._mood_sprites else "happy"
+        self._set_walker_status("Done!" if m == "happy" else "Check this!", m, ticks=18)
+        play_sfx([(500, 65), (680, 90)] if m == "happy" else [(380, 70), (470, 80)], self.muted)
+
+    def _on_mic(self) -> None:
+        play_sfx([(460, 60), (610, 80)], self.muted)
+        self._set_walker_status("Listening...", "hint", ticks=30)
+
+        def _worker() -> None:
+            try:
+                from mic_listener import record_and_send
+                ok, msg = record_and_send(duration=3.5)
+                self.root.after(0, lambda: self._finish_reply(msg, "happy" if ok else "hint", 0))
+            except Exception as exc:
+                self.root.after(0, lambda: self._finish_reply(f"Mic error: {exc}", "error", 0))
+
+        threading.Thread(target=_worker, daemon=True).start()
+
+    def _toggle_mute(self) -> None:
+        self.muted = not self.muted
+        self.mute_btn.configure(text="🔇  SFX OFF" if self.muted else "🔊  SFX ON")
+
+    def _refresh_stats(self) -> None:
+        xp, streak, today_tokens, budget = load_stats()
+        self.hud_xp.configure(text=f"★ {xp} XP  •  {streak}D")
+        self.hud_tokens.configure(text=f"TOKENS: {today_tokens:,} / {budget:,}")
+        pct = min(1.0, today_tokens / budget) if budget else 0.0
+        self.token_bar_canvas.coords(self.token_bar_fill, 0, 0, max(6, int(186 * pct)), 8)
+
+    def _set_walker_status(self, text: str, mood: str, ticks: int = 16) -> None:
+        self._walker_mood = mood
+        self._walker_paused_ticks = ticks
+        if self._bubble_text_item is not None:
+            self.walk_canvas.itemconfigure(self._bubble_text_item, text=text)
+
+    def _animate_walker(self) -> None:
+        if self._walker_item is not None:
+            if self._walker_paused_ticks > 0:
+                self._walker_paused_ticks -= 1
+                sprite = self._mood_sprites.get(self._walker_mood)
+                if sprite:
+                    self.walk_canvas.itemconfigure(self._walker_item, image=sprite)
+                bob_y = 38 + (2 if self._walker_paused_ticks % 4 < 2 else 0)
+                self.walk_canvas.coords(self._walker_item, self._walker_x, bob_y)
+                if self._bubble_text_item is not None:
+                    self.walk_canvas.coords(self._bubble_text_item, self._walker_x, 8)
+            else:
+                if self._bubble_text_item is not None:
+                    self.walk_canvas.itemconfigure(self._bubble_text_item, text="")
+                self._walker_mood = "walk"
+                max_x = max(120, self._canvas_width - 52)
+                self._walker_x += 4 * self._walker_dir
+                if self._walker_x >= max_x:
+                    self._walker_dir = -1
+                elif self._walker_x <= 52:
+                    self._walker_dir = 1
+
+                frames = self._walk_sprites_r if self._walker_dir > 0 else self._walk_sprites_l
+                if frames:
+                    sprite = frames[self._walker_frame % len(frames)]
+                    self._walker_frame += 1
+                    self.walk_canvas.itemconfigure(self._walker_item, image=sprite)
+                bob_y = 40 + (2 if self._walker_frame % 2 == 0 else -1)
+                self.walk_canvas.coords(self._walker_item, self._walker_x, bob_y)
+
+        self.root.after(140, self._animate_walker)
+
+    def run(self) -> None:
+        self.root.mainloop()
+
+
+if __name__ == "__main__":
+    try:
+        import ctypes
+        ctypes.windll.shcore.SetProcessDpiAwareness(1)
+    except Exception:
+        pass
+    ToothlessStudioApp().run()
