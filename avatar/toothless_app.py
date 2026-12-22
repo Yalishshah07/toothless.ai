@@ -569,12 +569,69 @@ class ToothlessPet:
             self.entry.configure(fg=self._pal()["text_muted"])
         self._schedule_hide()
 
+    def _handle_slash_command(self, cmd: str) -> bool:
+        """Handle local /commands with zero LLM tokens. Returns True if handled."""
+        c = cmd.lower().split()[0]
+        if c == "/sleep":
+            self.roaming = False
+            self.returning = False
+            self.auto_sleeping = False
+            self.sleeping = True
+            self.mood = "sleep"
+            if self.panel_open:
+                self.bar.pack_forget()
+                self.panel_open = False
+            self._show_toast("Zzz... going to sleep.", mood="sleep", ms=2500)
+            return True
+        if c in ("/idle", "/wake"):
+            self.roaming = False
+            self.returning = False
+            self.auto_sleeping = False
+            self.sleeping = False
+            self.mood = "idle"
+            self._show_toast("Awake and ready!", mood="happy", ms=2600)
+            return True
+        if c in ("/roam", "/walk"):
+            self.sleeping = False
+            self.auto_sleeping = False
+            if self.panel_open:
+                self.bar.pack_forget()
+                self.panel_open = False
+            if self.reply_visible:
+                self._hide_toast()
+            self._start_roaming()
+            return True
+        if c == "/mute":
+            self.muted = True
+            self.mute_btn.configure(text="🔇")
+            self._show_toast("Sound effects muted.", mood="idle", ms=2200)
+            return True
+        if c == "/unmute":
+            self.muted = False
+            self.mute_btn.configure(text="🔊")
+            play_sfx([(460, 65), (620, 80)], self.muted)
+            self._show_toast("Sound effects ON!", mood="happy", ms=2200)
+            return True
+        if c == "/app":
+            self._open_studio()
+            return True
+        if c == "/help":
+            self._show_toast(
+                "Commands:\n/sleep  /idle  /roam\n/mute  /unmute  /app",
+                mood="hint",
+                ms=5500,
+            )
+            return True
+        return False
+
     def _on_send_order(self, _e: tk.Event | None = None) -> None:
         order = self.entry.get().strip()
         if not order or order == "Write order...":
             return
         self.entry.delete(0, "end")
         self.root.focus_set()
+        if order.startswith("/") and self._handle_slash_command(order):
+            return
         play_sfx([(220, 60), (310, 80)], self.muted)
         self._show_toast("Thinking...", mood="thinking", ms=12000)
         threading.Thread(target=self._send_to_backend, args=(order,), daemon=True).start()
