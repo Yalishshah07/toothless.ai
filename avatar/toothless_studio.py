@@ -207,7 +207,24 @@ class ToothlessStudioApp:
             highlightbackground=PLASMA,
             highlightthickness=1,
         )
-        new_btn.pack(fill="x", padx=14, pady=(0, 12))
+        new_btn.pack(fill="x", padx=14, pady=(0, 6))
+
+        clear_btn = tk.Button(
+            self.sidebar,
+            text="🗑  DELETE CHAT",
+            command=self._delete_current_chat,
+            bg="#1a1122",
+            fg="#fda4af",
+            activebackground="#fb7185",
+            activeforeground=DARK,
+            relief="flat",
+            font=("Consolas", 8, "bold"),
+            pady=6,
+            cursor="hand2",
+            highlightbackground="#881337",
+            highlightthickness=1,
+        )
+        clear_btn.pack(fill="x", padx=14, pady=(0, 12))
 
         tk.Label(
             self.sidebar,
@@ -467,8 +484,10 @@ class ToothlessStudioApp:
             child.destroy()
         for idx, s in enumerate(self.sessions):
             active = idx == self.current_session
+            row = tk.Frame(self.history_list, bg="#122444" if active else BG_SIDEBAR)
+            row.pack(fill="x", pady=2)
             btn = tk.Button(
-                self.history_list,
+                row,
                 text=f"▸  {s['title']}",
                 command=lambda i=idx: self._switch_session(i),
                 bg="#122444" if active else BG_SIDEBAR,
@@ -482,7 +501,53 @@ class ToothlessStudioApp:
                 pady=6,
                 cursor="hand2",
             )
-            btn.pack(fill="x", pady=2)
+            btn.pack(side="left", fill="x", expand=True)
+
+            del_btn = tk.Button(
+                row,
+                text="×",
+                command=lambda i=idx: self._delete_session(i),
+                bg="#122444" if active else BG_SIDEBAR,
+                fg=TEXT_DIM,
+                activebackground="#fb7185",
+                activeforeground=DARK,
+                relief="flat",
+                font=("Segoe UI", 9, "bold"),
+                padx=6,
+                pady=4,
+                cursor="hand2",
+            )
+            del_btn.pack(side="right")
+
+    def _clear_saved_db_history(self) -> None:
+        try:
+            req = urllib.request.Request(f"{API_URL}/history", method="DELETE")
+            urllib.request.urlopen(req, timeout=3)
+        except Exception:
+            if DB_PATH.exists():
+                try:
+                    with sqlite3.connect(DB_PATH) as conn:
+                        conn.execute("DELETE FROM chat_messages")
+                        conn.commit()
+                except Exception:
+                    pass
+
+    def _delete_session(self, idx: int) -> None:
+        if idx == 0:
+            self._clear_saved_db_history()
+        if len(self.sessions) <= 1:
+            self.sessions = [{"title": "New Study Flight", "messages": []}]
+            self.current_session = 0
+        else:
+            self.sessions.pop(idx)
+            if self.current_session >= len(self.sessions):
+                self.current_session = len(self.sessions) - 1
+        self._render_history()
+        self._reload_chat_messages()
+        self._set_walker_status("Chat cleared!", "happy", ticks=14)
+
+    def _delete_current_chat(self) -> None:
+        self._delete_session(self.current_session)
 
     def _new_session(self) -> None:
         num = len(self.sessions) + 1

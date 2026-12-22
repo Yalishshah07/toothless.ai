@@ -21,7 +21,7 @@ function apiRequest(method, path, bodyObj) {
         headers: payload
           ? { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(payload) }
           : { Accept: "application/json" },
-        timeout: 30000,
+        timeout: 120000,
       },
       (res) => {
         let data = "";

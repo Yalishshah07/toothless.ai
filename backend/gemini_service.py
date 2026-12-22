@@ -85,6 +85,8 @@ class GeminiService:
             "prompt": prompt,
             "format": "json",
             "stream": False,
+            "keep_alive": "15m",
+            "options": {"num_predict": 220},
         }).encode("utf-8")
         req = urllib.request.Request(
             f"{OLLAMA_URL}/api/generate",

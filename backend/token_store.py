@@ -109,6 +109,12 @@ class TokenStore:
             ).fetchall()
         return [dict(r) for r in reversed(rows)]
 
+    def clear_history(self) -> int:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM chat_messages")
+            conn.commit()
+            return int(cur.rowcount or 0)
+
     def log_usage(
         self,
         *,

@@ -118,6 +118,12 @@ async def history(limit: int = 120) -> dict[str, Any]:
     return {"messages": store.get_history(limit=limit)}
 
 
+@app.delete("/history")
+async def delete_history() -> dict[str, Any]:
+    deleted = store.clear_history()
+    return {"deleted": deleted}
+
+
 @app.post("/estimate")
 async def estimate(req: EstimateRequest) -> dict[str, Any]:
     prompt = gemini._build_prompt(
