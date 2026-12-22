@@ -152,6 +152,7 @@ class ToothlessPet:
         self.panel_open = False
         self.reply_visible = False
         self.roaming = False
+        self.manual_roam = False
         self.returning = False
 
         # Anchor Y near lower-right edge
@@ -493,7 +494,7 @@ class ToothlessPet:
         elif not self.roaming and not self.returning:
             if idle_s >= IDLE_SECONDS_TO_ROAM and not self.panel_open and not self.reply_visible and not self.sleeping:
                 self._start_roaming()
-        elif self.roaming and not self.returning:
+        elif self.roaming and not self.returning and not self.manual_roam:
             if idle_s < 1.0:
                 self._begin_run_back()
 
@@ -514,6 +515,7 @@ class ToothlessPet:
         if not self.roaming:
             return
         self.roaming = False
+        self.manual_roam = False
         self.returning = True
         self._tick_return()
 
@@ -598,6 +600,7 @@ class ToothlessPet:
         if c in ("/roam", "/walk"):
             self.sleeping = False
             self.auto_sleeping = False
+            self.manual_roam = True
             if self.panel_open:
                 self.bar.pack_forget()
                 self.panel_open = False
