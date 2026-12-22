@@ -47,6 +47,13 @@ PERSONA_INSTRUCTIONS = {
     ),
 }
 
+CHAT_SYSTEM_PROMPT = (
+    "You are Toothless, a helpful, friendly, general-purpose AI assistant with a playful dragon "
+    "personality. Answer questions on ANY topic naturally and in as much detail as they need, "
+    "using markdown (headings, lists, code blocks) where it helps."
+)
+CHAT_HISTORY_LIMIT = 20
+
 
 class GeminiService:
     def __init__(self) -> None:
@@ -332,6 +339,170 @@ class GeminiService:
         # round-trip network call. Exact token counts come back in usage_metadata!
         return max(1, len(text) // 4)
 
+    def chat(
+        self,
+        *,
+        message: str,
+        history: list[dict[str, str]] | None = None,
+        model: str | None = None,
+    ) -> dict[str, Any]:
+        active_model = (model or self.model).strip().replace("models/", "")
+        turns = [
+            {"role": turn["role"], "content": turn["content"]}
+            for turn in (history or [])[-CHAT_HISTORY_LIMIT:]
+            if turn.get("role") in ("user", "assistant")
+            and isinstance(turn.get("content"), str)
+            and turn["content"].strip()
+        ]
+        turns.append({"role": "user", "content": message})
+        messages = [{"role": "system", "content": CHAT_SYSTEM_PROMPT}, *turns]
+        estimated_input = self.estimate_tokens(
+            "\n".join(m["content"] for m in messages), model=active_model
+        )
+
+        def response(
+            reply: str,
+            *,
+            model_label: str = active_model,
+            prompt_tokens: int = 0,
+            output_tokens: int = 0,
+            total_tokens: int = 0,
+            live: bool = False,
+            mood: str = "happy",
+            sound: str = "happy",
+        ) -> dict[str, Any]:
+            return {
+                "result": ToothlessResponse(
+                    mood=mood, sound=sound, reply=reply, issues=[]
+                ).model_dump(),
+                "tokens": {
+                    "model": model_label,
+                    "estimated_input_tokens": estimated_input,
+                    "prompt_tokens": prompt_tokens,
+                    "output_tokens": output_tokens,
+                    "total_tokens": total_tokens or (prompt_tokens + output_tokens),
+                    "live_api": live,
+                },
+            }
+
+        def failure(reply: str) -> dict[str, Any]:
+            return response(reply, mood="error", sound="error")
+
+        empty_reply = "Hmm, my tail slipped — try again!"
+
+        def post_json(url: str, body: dict[str, Any], headers: dict[str, str]) -> dict[str, Any]:
+            req = urllib.request.Request(
+                url,
+                data=json.dumps(body).encode("utf-8"),
+                headers={"Content-Type": "application/json", **headers},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+
+        if active_model.startswith("ollama:"):
+            name = active_model.split("ollama:", 1)[1]
+            try:
+                data = post_json(
+                    f"{OLLAMA_URL}/api/chat",
+                    {
+                        "model": name,
+                        "messages": messages,
+                        "stream": False,
+                        "keep_alive": "15m",
+                        "options": {"num_predict": 1024},
+                    },
+                    {},
+                )
+                text = ((data.get("message") or {}).get("content") or "").strip()
+            except Exception as exc:
+                return failure(
+                    f"Could not reach Ollama for '{name}' ({exc}). "
+                    "Make sure Ollama is running and the model is pulled."
+                )
+            return response(
+                text or empty_reply,
+                prompt_tokens=int(data.get("prompt_eval_count", 0) or estimated_input),
+                output_tokens=int(data.get("eval_count", 0) or max(1, len(text) // 4)),
+                live=True,
+            )
+
+        if active_model.startswith("freellmapi:"):
+            name = active_model.split("freellmapi:", 1)[1] or "auto"
+            try:
+                data = post_json(
+                    f"{FREELLMAPI_URL}/chat/completions",
+                    {"model": name, "messages": messages, "temperature": 0.7},
+                    {"Authorization": f"Bearer {FREELLMAPI_KEY}"},
+                )
+                choices = data.get("choices") or [{}]
+                text = ((choices[0].get("message") or {}).get("content") or "").strip()
+            except Exception as exc:
+                return failure(f"FreeLLMAPI error on '{name}': {exc}")
+            usage = data.get("usage") or {}
+            return response(
+                text or empty_reply,
+                model_label=f"freellmapi:{data.get('model') or name}",
+                prompt_tokens=int(usage.get("prompt_tokens", 0) or estimated_input),
+                output_tokens=int(usage.get("completion_tokens", 0) or max(1, len(text) // 4)),
+                total_tokens=int(usage.get("total_tokens", 0) or 0),
+                live=True,
+            )
+
+        if not self._client:
+            return response(
+                "Add your GEMINI_API_KEY to .env to wake up my full dragon brain!",
+                mood="hint",
+                sound="wake",
+            )
+
+        try:
+            from google.genai import types  # type: ignore
+
+            # Gemini names the assistant role "model" and expects a user turn first.
+            first_user = next(i for i, t in enumerate(turns) if t["role"] == "user")
+            result = self._client.models.generate_content(
+                model=active_model,
+                contents=[
+                    {
+                        "role": "model" if t["role"] == "assistant" else "user",
+                        "parts": [{"text": t["content"]}],
+                    }
+                    for t in turns[first_user:]
+                ],
+                config=types.GenerateContentConfig(
+                    system_instruction=CHAT_SYSTEM_PROMPT,
+                    temperature=0.7,
+                ),
+            )
+            text = (result.text or "").strip()
+        except Exception as exc:
+            return failure(self._friendly_gemini_error(active_model, str(exc)))
+
+        usage = getattr(result, "usage_metadata", None)
+        return response(
+            text or empty_reply,
+            prompt_tokens=int(getattr(usage, "prompt_token_count", 0) or 0),
+            output_tokens=int(getattr(usage, "candidates_token_count", 0) or 0),
+            total_tokens=int(getattr(usage, "total_token_count", 0) or 0),
+            live=True,
+        )
+
+    @staticmethod
+    def _friendly_gemini_error(model_name: str, err_msg: str) -> str:
+        if "403" in err_msg or "PERMISSION_DENIED" in err_msg:
+            return (
+                f"Gemini returned 403 for '{model_name}': this API key/project needs billing "
+                "enabled (or a different Google AI Studio project/key with free-tier access) "
+                "at https://aistudio.google.com/billing."
+            )
+        if "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
+            return (
+                f"Rate limit hit on '{model_name}'. Try waiting a moment or switching "
+                "to another model in the dropdown!"
+            )
+        return f"Gemini error on '{model_name}': {err_msg[:260]}"
+
     def analyze(
         self,
         *,
@@ -342,6 +513,9 @@ class GeminiService:
         diagnostics: list[str] | None = None,
         model: str | None = None,
     ) -> dict[str, Any]:
+        if action == "chat" and not code.strip():
+            return self.chat(message=question, model=model)
+
         active_model = (model or self.model).strip().replace("models/", "")
         prompt = self._build_prompt(
             action=action,
@@ -399,20 +573,7 @@ class GeminiService:
                 ),
             )
         except Exception as exc:
-            err_msg = str(exc)
-            if "403" in err_msg or "PERMISSION_DENIED" in err_msg:
-                friendly = (
-                    f"Gemini returned 403 for '{active_model}': this API key/project needs billing "
-                    "enabled (or a different Google AI Studio project/key with free-tier access) "
-                    "at https://aistudio.google.com/billing."
-                )
-            elif "429" in err_msg or "RESOURCE_EXHAUSTED" in err_msg:
-                friendly = (
-                    f"Rate limit hit on '{active_model}'. Try waiting a moment or switching "
-                    "to another model in the dropdown!"
-                )
-            else:
-                friendly = f"Gemini error on '{active_model}': {err_msg[:260]}"
+            friendly = self._friendly_gemini_error(active_model, str(exc))
             return {
                 "result": ToothlessResponse(
                     mood="error",
