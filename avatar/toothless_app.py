@@ -19,6 +19,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 import urllib.request
 from pathlib import Path
@@ -162,6 +163,7 @@ class ToothlessPet:
 
         self._theme_strips: dict[str, dict[str, list[ImageTk.PhotoImage]]] = {}
         self._strips: dict[str, list[ImageTk.PhotoImage]] = self._get_strips(self.theme)
+        self._last_interaction = time.monotonic()
         self._last_toast_msg = ""
         self._frame_idx = 0
         self._hide_after_id: str | None = None
@@ -375,6 +377,7 @@ class ToothlessPet:
             self.root.geometry(f"+{x}+{y}")
 
     def _show_panel(self) -> None:
+        self._last_interaction = time.monotonic()
         if self.auto_sleeping:
             self.auto_sleeping = False
             self.sleeping = False
@@ -446,6 +449,9 @@ class ToothlessPet:
         c.create_text(130, (y0 + y1) // 2 + 2, text=message, width=190, fill=p["text_main"], font=("Segoe UI", 8), justify="center")
 
     def _show_toast(self, message: str, mood: str = "happy", ms: int = 6000) -> None:
+        self._last_interaction = time.monotonic()
+        self.auto_sleeping = False
+        self.sleeping = False
         self.roaming = False
         self.returning = False
         self._last_toast_msg = message
@@ -469,13 +475,14 @@ class ToothlessPet:
             self.mood = "peek"
             self._snap_to_edge(peeking=True)
 
-    # ---- Idle 20s roaming, 90s auto-sleep (wakes only on hover or /idle) ----
+    # ---- 20s PC-idle roaming, 90s unused Toothless auto-sleep (wakes only on hover or /idle) ----
     def _start_idle_watcher(self) -> None:
         idle_s = get_system_idle_seconds()
+        unused_s = time.monotonic() - self._last_interaction
 
         if self.sleeping:
             pass  # Stay asleep until user hovers over Toothless (or types /idle)
-        elif idle_s >= IDLE_SECONDS_TO_SLEEP and not self.panel_open and not self.reply_visible:
+        elif unused_s >= IDLE_SECONDS_TO_SLEEP and not self.panel_open and not self.reply_visible:
             self.auto_sleeping = True
             self.sleeping = True
             if self.roaming:
