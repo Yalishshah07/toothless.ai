@@ -11,6 +11,13 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
 
+from file_navigator import (
+    list_directory,
+    open_in_explorer,
+    parse_file_intent,
+    read_text_file,
+    search_files,
+)
 from gemini_service import GeminiService
 from token_store import TokenStore
 from voice_commands import parse_voice_command
@@ -80,6 +87,17 @@ class EstimateRequest(BaseModel):
 
 class VoiceCommandRequest(BaseModel):
     transcript: str
+
+
+class ChatRequest(BaseModel):
+    message: str
+    history: list[dict[str, str]] = Field(default_factory=list)
+    model: str | None = None
+    session_id: str = "default"
+
+
+class FilePathRequest(BaseModel):
+    path: str
 
 
 @app.get("/health")
@@ -215,6 +233,119 @@ async def analyze(req: AnalyzeRequest) -> dict[str, Any]:
 
     await hub.broadcast(response_data)
     return response_data
+
+
+@app.post("/chat")
+async def chat(req: ChatRequest) -> dict[str, Any]:
+    msg = (req.message or "").strip()
+    if not msg:
+        return {
+            "type": "feedback",
+            "action": "chat",
+            "language": "general",
+            "result": {"mood": "hint", "sound": "hint", "reply": "Say or type something first!", "issues": []},
+            "tokens": {"model": gemini.model, "estimated_input_tokens": 0, "prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0, "live_api": False},
+            "stats": store.get_summary(daily_budget=DAILY_BUDGET),
+            "xp_gained": 0,
+        }
+
+    file_hit = await asyncio.to_thread(parse_file_intent, msg)
+    if file_hit is not None:
+        reply_text = str(file_hit.get("summary") or "Done.")
+        result = {"mood": "happy", "sound": "happy", "reply": reply_text, "issues": [], "file_data": file_hit.get("data")}
+        tokens = {"model": "local-file-navigator", "estimated_input_tokens": 0, "prompt_tokens": 0, "output_tokens": 0, "total_tokens": 0, "live_api": False}
+        store.save_message(session_id=req.session_id, role="user", language="general", action="chat", content=msg, model="local-file-navigator", tokens=0)
+        store.save_message(session_id=req.session_id, role="toothless", language="general", action="chat", content=reply_text, model="local-file-navigator", tokens=0)
+        response_data = {
+            "type": "feedback",
+            "action": "chat",
+            "language": "general",
+            "result": result,
+            "tokens": tokens,
+            "stats": store.get_summary(daily_budget=DAILY_BUDGET),
+            "xp_gained": 0,
+        }
+        await hub.broadcast(response_data)
+        return response_data
+
+    await hub.broadcast(
+        {
+            "type": "state",
+            "mood": "thinking",
+            "sound": "thinking",
+            "message": "Thinking...",
+        }
+    )
+
+    payload = await asyncio.to_thread(
+        gemini.chat,
+        message=msg,
+        history=req.history,
+        model=req.model,
+    )
+    result = payload["result"]
+    tokens = payload["tokens"]
+
+    logged = store.log_usage(
+        action="chat",
+        language="general",
+        model=tokens["model"],
+        estimated_input_tokens=tokens["estimated_input_tokens"],
+        prompt_tokens=tokens["prompt_tokens"],
+        output_tokens=tokens["output_tokens"],
+        total_tokens=tokens["total_tokens"],
+        issues_found=0,
+    )
+    store.save_message(
+        session_id=req.session_id,
+        role="user",
+        language="general",
+        action="chat",
+        content=msg,
+        model=tokens["model"],
+        tokens=int(tokens.get("prompt_tokens", 0) or 0),
+    )
+    reply_text = str(result.get("reply") or "")
+    store.save_message(
+        session_id=req.session_id,
+        role="toothless",
+        language="general",
+        action="chat",
+        content=reply_text,
+        model=tokens["model"],
+        tokens=int(tokens.get("total_tokens", 0) or 0),
+    )
+    response_data = {
+        "type": "feedback",
+        "action": "chat",
+        "language": "general",
+        "result": result,
+        "tokens": tokens,
+        "stats": logged["summary"],
+        "xp_gained": logged["xp_gained"],
+    }
+    await hub.broadcast(response_data)
+    return response_data
+
+
+@app.get("/files/list")
+async def files_list(path: str = "~", max_entries: int = 80) -> dict[str, Any]:
+    return await asyncio.to_thread(list_directory, path=path, max_entries=max_entries)
+
+
+@app.get("/files/search")
+async def files_search(query: str, root: str = "~", max_results: int = 30, max_depth: int = 4) -> dict[str, Any]:
+    return await asyncio.to_thread(search_files, query=query, root=root, max_results=max_results, max_depth=max_depth)
+
+
+@app.post("/files/read")
+async def files_read(req: FilePathRequest) -> dict[str, Any]:
+    return await asyncio.to_thread(read_text_file, path=req.path)
+
+
+@app.post("/files/open")
+async def files_open(req: FilePathRequest) -> dict[str, Any]:
+    return await asyncio.to_thread(open_in_explorer, path=req.path)
 
 
 @app.post("/voice-command")
