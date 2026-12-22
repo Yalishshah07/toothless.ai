@@ -13,6 +13,8 @@ from pydantic import BaseModel, Field
 load_dotenv(dotenv_path=os.path.join(os.path.dirname(__file__), "..", ".env"))
 
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://127.0.0.1:11434").rstrip("/")
+FREELLMAPI_URL = os.getenv("FREELLMAPI_URL", "http://127.0.0.1:31415/v1").rstrip("/")
+FREELLMAPI_KEY = os.getenv("FREELLMAPI_KEY", "").strip()
 
 
 class CodeIssue(BaseModel):
@@ -144,7 +146,99 @@ class GeminiService:
             },
         }
 
+    def _list_freellmapi_models(self) -> list[str]:
+        if not FREELLMAPI_KEY:
+            return []
+        try:
+            req = urllib.request.Request(
+                f"{FREELLMAPI_URL}/models",
+                headers={"Authorization": f"Bearer {FREELLMAPI_KEY}"},
+            )
+            with urllib.request.urlopen(req, timeout=2.0) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+                ids = [f"freellmapi:{m['id']}" for m in data.get("data", []) if m.get("id")]
+                # Keep routing presets + top models so dropdown stays clean
+                return ids[:12] if ids else ["freellmapi:auto"]
+        except Exception:
+            return []
+
+    def _call_freellmapi(self, *, model_name: str, prompt: str, estimated_input: int) -> dict[str, Any]:
+        payload = json.dumps({
+            "model": model_name or "auto",
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.4,
+        }).encode("utf-8")
+        req = urllib.request.Request(
+            f"{FREELLMAPI_URL}/chat/completions",
+            data=payload,
+            headers={
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {FREELLMAPI_KEY}",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+        except Exception as exc:
+            return {
+                "result": ToothlessResponse(
+                    mood="error",
+                    sound="error",
+                    reply=f"FreeLLMAPI error on '{model_name}': {exc}",
+                    issues=[],
+                ).model_dump(),
+                "tokens": {
+                    "model": f"freellmapi:{model_name}",
+                    "estimated_input_tokens": estimated_input,
+                    "prompt_tokens": 0,
+                    "output_tokens": 0,
+                    "total_tokens": 0,
+                    "live_api": False,
+                },
+            }
+
+        choices = data.get("choices") or []
+        raw_text = ""
+        if choices:
+            raw_text = (choices[0].get("message", {}).get("content") or "").strip()
+
+        # Strip optional ```json ... ``` fences from OpenAI-compatible responses
+        cleaned = raw_text
+        if cleaned.startswith("```"):
+            lines = cleaned.splitlines()
+            if len(lines) >= 3:
+                cleaned = "\n".join(lines[1:-1]).strip()
+
+        try:
+            parsed = ToothlessResponse.model_validate(json.loads(cleaned))
+        except Exception:
+            parsed = ToothlessResponse(
+                mood="happy",
+                sound="happy",
+                reply=raw_text[:600] or "Hmm, my tail slipped — try again!",
+                issues=[],
+            )
+
+        usage = data.get("usage") or {}
+        prompt_tokens = int(usage.get("prompt_tokens", 0) or estimated_input)
+        output_tokens = int(usage.get("completion_tokens", 0) or max(1, len(raw_text) // 4))
+        total_tokens = int(usage.get("total_tokens", prompt_tokens + output_tokens) or (prompt_tokens + output_tokens))
+        routed_model = str(data.get("model") or model_name)
+        return {
+            "result": parsed.model_dump(),
+            "tokens": {
+                "model": f"freellmapi:{routed_model}",
+                "estimated_input_tokens": estimated_input,
+                "prompt_tokens": prompt_tokens,
+                "output_tokens": output_tokens,
+                "total_tokens": total_tokens,
+                "live_api": True,
+            },
+        }
+
     def list_available_models(self) -> list[str]:
+        freellm_models = self._list_freellmapi_models()
         ollama_models = self._list_ollama_models()
         fallback = [
             "gemini-4-helium",
@@ -180,7 +274,7 @@ class GeminiService:
             except Exception:
                 pass
 
-        combined = ollama_models + gemini_models
+        combined = freellm_models + ollama_models + gemini_models
         if self.model in combined:
             combined.remove(self.model)
             combined.insert(0, self.model)
@@ -257,6 +351,13 @@ class GeminiService:
             diagnostics=diagnostics,
         )
         estimated_input = self.estimate_tokens(prompt, model=active_model)
+
+        if active_model.startswith("freellmapi:"):
+            return self._call_freellmapi(
+                model_name=active_model.split("freellmapi:", 1)[1],
+                prompt=prompt,
+                estimated_input=estimated_input,
+            )
 
         if active_model.startswith("ollama:"):
             return self._call_ollama(
