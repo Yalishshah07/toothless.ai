@@ -582,39 +582,49 @@ class ToothlessPet:
     def _send_to_backend(self, order: str) -> None:
         try:
             payload = json.dumps({
-                "action": "check",
-                "language": "python",
-                "code": "",
-                "question": order,
-                "diagnostics": [],
+                "message": order,
+                "history": [],
+                "session_id": "pet",
             }).encode("utf-8")
             req = urllib.request.Request(
-                f"{API_URL}/analyze",
+                f"{API_URL}/chat",
                 data=payload,
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=40) as resp:
+            with urllib.request.urlopen(req, timeout=45) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 reply = data.get("result", {}).get("reply", "Done!")
                 mood = data.get("result", {}).get("mood", "happy")
                 if mood not in self._strips:
                     mood = "happy"
-                self.root.after(0, lambda: self._show_toast(reply, mood=mood, ms=7500))
+                self.root.after(0, lambda: self._show_toast(reply, mood=mood, ms=8500))
         except Exception as exc:
             self.root.after(0, lambda: self._show_toast(f"Oops: {exc}", mood="error", ms=5000))
 
+    def _fill_entry_from_voice(self, transcript: str) -> None:
+        self._show_panel()
+        self.entry.delete(0, "end")
+        self.entry.insert(0, transcript)
+        self.entry.configure(fg=self._pal()["text_main"])
+        self.entry.focus_set()
+        self.entry.icursor("end")
+        self._show_toast("Voice captured! Press Enter to send.", mood="happy", ms=4000)
+
     def _on_mic(self) -> None:
         play_sfx([(460, 65), (600, 80)], self.muted)
-        self._show_toast("Listening (3.5s)...\nSay: check, hint, explain, quiz, stats, mute", mood="hint", ms=4500)
+        self._show_toast("Listening (5s)... speak your prompt!", mood="hint", ms=6000)
 
         def _worker() -> None:
             try:
-                from mic_listener import record_and_send
-                ok, msg = record_and_send(duration=3.5)
-                self.root.after(0, lambda: self._show_toast(msg, mood="happy" if ok else "hint", ms=6000))
+                from mic_listener import record_to_prompt
+                ok, msg = record_to_prompt(duration=5.0)
+                if ok:
+                    self.root.after(0, lambda m=msg: self._fill_entry_from_voice(m))
+                else:
+                    self.root.after(0, lambda m=msg: self._show_toast(m, mood="hint", ms=5000))
             except Exception as exc:
-                self.root.after(0, lambda: self._show_toast(f"Mic error: {exc}", mood="error", ms=5000))
+                self.root.after(0, lambda e=exc: self._show_toast(f"Mic error: {e}", mood="error", ms=5000))
 
         threading.Thread(target=_worker, daemon=True).start()
 

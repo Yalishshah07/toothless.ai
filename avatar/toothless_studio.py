@@ -10,8 +10,10 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import sys
 import threading
 import tkinter as tk
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from pathlib import Path
@@ -77,8 +79,9 @@ class ToothlessStudioApp:
                 pass
 
         self.muted = False
+        self._voice_recorder = None
         self.selected_lang = tk.StringVar(value="python")
-        self.selected_mode = tk.StringVar(value="check")
+        self.selected_mode = tk.StringVar(value="chat")
         self.selected_model = tk.StringVar(value="ollama:qwen2.5-coder:3b")
         self.available_models = [
             "ollama:qwen2.5-coder:3b",
@@ -464,10 +467,26 @@ class ToothlessStudioApp:
             relief="flat",
             font=("Consolas", 8, "bold"),
             padx=10,
-            pady=6,
+            pady=4,
             cursor="hand2",
         )
-        self.mic_btn.pack(fill="x", pady=(0, 5))
+        self.mic_btn.pack(fill="x", pady=(0, 4))
+
+        self.files_btn = tk.Button(
+            self.btns,
+            text="📁 FILES",
+            command=self._open_file_navigator,
+            bg=p["mic_bg"],
+            fg=p["text"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
+            relief="flat",
+            font=("Consolas", 8, "bold"),
+            padx=10,
+            pady=4,
+            cursor="hand2",
+        )
+        self.files_btn.pack(fill="x", pady=(0, 4))
 
         self.send_btn = tk.Button(
             self.btns,
@@ -480,7 +499,7 @@ class ToothlessStudioApp:
             relief="flat",
             font=("Consolas", 9, "bold"),
             padx=12,
-            pady=6,
+            pady=5,
             cursor="hand2",
         )
         self.send_btn.pack(fill="x")
@@ -745,23 +764,43 @@ class ToothlessStudioApp:
         mode = self.selected_mode.get()
         model = self.selected_model.get()
         try:
-            payload = json.dumps(
-                {
+            if mode == "chat":
+                raw_msgs = self.sessions[self.current_session]["messages"]
+                assert isinstance(raw_msgs, list)
+                history = [
+                    {
+                        "role": "user" if m.get("role") == "user" else "assistant",
+                        "content": str(m.get("text") or ""),
+                    }
+                    for m in raw_msgs[:-1][-16:]
+                    if str(m.get("text") or "").strip()
+                ]
+                endpoint = f"{API_URL}/chat"
+                body = {
+                    "message": text,
+                    "history": history,
+                    "model": model,
+                    "session_id": f"studio-{self.current_session}",
+                }
+            else:
+                endpoint = f"{API_URL}/analyze"
+                body = {
                     "action": mode,
                     "language": lang,
-                    "code": "" if mode == "chat" else text,
+                    "code": text,
                     "question": text,
                     "diagnostics": [],
                     "model": model,
                 }
-            ).encode("utf-8")
+
+            payload = json.dumps(body).encode("utf-8")
             req = urllib.request.Request(
-                f"{API_URL}/analyze",
+                endpoint,
                 data=payload,
                 headers={"Content-Type": "application/json"},
                 method="POST",
             )
-            with urllib.request.urlopen(req, timeout=30) as resp:
+            with urllib.request.urlopen(req, timeout=60) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
                 reply = data.get("result", {}).get("reply", "Done!")
                 mood = data.get("result", {}).get("mood", "happy")
@@ -784,19 +823,203 @@ class ToothlessStudioApp:
         self._set_walker_status("Done!" if m == "happy" else "Check this!", m, ticks=18)
         play_sfx([(500, 65), (680, 90)] if m == "happy" else [(380, 70), (470, 80)], self.muted)
 
+    def _finish_voice_prompt(self, ok: bool, text: str) -> None:
+        self.mic_btn.configure(text="🎤 MIC", state="normal")
+        if ok:
+            existing = self.input_box.get("1.0", "end").strip()
+            if existing:
+                self.input_box.insert("end", " " + text)
+            else:
+                self.input_box.insert("1.0", text)
+            self.input_box.focus_set()
+            self._set_walker_status("Voice ready!", "happy", ticks=16)
+        else:
+            self._set_walker_status("Mic issue", "hint", ticks=16)
+            self._add_message("toothless", text, tokens=0)
+
     def _on_mic(self) -> None:
-        play_sfx([(460, 60), (610, 80)], self.muted)
-        self._set_walker_status("Listening...", "hint", ticks=30)
+        if self._voice_recorder is None:
+            from mic_listener import VoicePromptRecorder
+            self._voice_recorder = VoicePromptRecorder()
+
+        if not self._voice_recorder.is_recording:
+            ok, msg = self._voice_recorder.start()
+            if ok:
+                play_sfx([(460, 60), (610, 80)], self.muted)
+                self.mic_btn.configure(text="⏹ STOP")
+                self._set_walker_status("Listening...", "thinking", ticks=120)
+            else:
+                self._add_message("toothless", msg, tokens=0)
+            return
+
+        self.mic_btn.configure(text="...", state="disabled")
+        self._set_walker_status("Transcribing...", "thinking", ticks=40)
 
         def _worker() -> None:
-            try:
-                from mic_listener import record_and_send
-                ok, msg = record_and_send(duration=3.5)
-                self.root.after(0, lambda: self._finish_reply(msg, "happy" if ok else "hint", 0))
-            except Exception as exc:
-                self.root.after(0, lambda: self._finish_reply(f"Mic error: {exc}", "error", 0))
+            assert self._voice_recorder is not None
+            ok, msg = self._voice_recorder.stop_and_transcribe()
+            self.root.after(0, lambda: self._finish_voice_prompt(ok, msg))
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _file_api_call(self, endpoint: str, method: str = "GET", body: dict[str, object] | None = None) -> dict[str, object]:
+        try:
+            data = json.dumps(body).encode("utf-8") if body is not None else None
+            headers = {"Content-Type": "application/json"} if body is not None else {}
+            req = urllib.request.Request(f"{API_URL}{endpoint}", data=data, headers=headers, method=method)
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            backend_dir = str(APP_DIR.parent / "backend")
+            if backend_dir not in sys.path:
+                sys.path.insert(0, backend_dir)
+            import file_navigator as fn
+            if endpoint.startswith("/files/list"):
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(endpoint).query)
+                return fn.list_directory(q.get("path", ["~"])[0])
+            if endpoint.startswith("/files/search"):
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(endpoint).query)
+                return fn.search_files(q.get("query", [""])[0], root=q.get("root", ["~"])[0])
+            if endpoint == "/files/read" and body:
+                return fn.read_text_file(str(body.get("path", "")))
+            if endpoint == "/files/open" and body:
+                return fn.open_in_explorer(str(body.get("path", "")))
+            return {"ok": False, "error": "Unsupported file operation."}
+
+    def _open_file_navigator(self) -> None:
+        p = self._pal()
+        win = tk.Toplevel(self.root)
+        win.title("File Navigator — Yalish's PC")
+        win.geometry("680x480")
+        win.configure(bg=p["bg_root"])
+
+        state: dict[str, object] = {"cwd": "~", "entries": []}
+
+        top = tk.Frame(win, bg=p["bg_sidebar"], padx=10, pady=8)
+        top.pack(fill="x")
+        for label, alias in (("Home", "~"), ("Desktop", "desktop"), ("Documents", "documents"), ("Downloads", "downloads")):
+            tk.Button(
+                top, text=label, command=lambda a=alias: load_dir(a),
+                bg=p["pill_idle_bg"], fg=p["text"], activebackground=p["plasma"], activeforeground=p["dark"],
+                relief="flat", font=("Consolas", 8, "bold"), padx=8, pady=4, cursor="hand2",
+            ).pack(side="left", padx=2)
+
+        path_var = tk.StringVar(value="~")
+        search_var = tk.StringVar()
+
+        nav_row = tk.Frame(win, bg=p["bg_root"], padx=10, pady=6)
+        nav_row.pack(fill="x")
+        tk.Button(
+            nav_row, text="↑ Up", command=lambda: load_dir(os.path.dirname(str(state["cwd"]))),
+            bg=p["btn_new_bg"], fg=p["text"], relief="flat", font=("Consolas", 8, "bold"), padx=8, pady=4, cursor="hand2",
+        ).pack(side="left", padx=(0, 6))
+        tk.Label(nav_row, textvariable=path_var, bg=p["bg_root"], fg=p["plasma_soft"], font=("Consolas", 8), anchor="w").pack(side="left", fill="x", expand=True)
+
+        search_row = tk.Frame(win, bg=p["bg_root"], padx=10, pady=(0, 6))
+        search_row.pack(fill="x")
+        search_entry = tk.Entry(search_row, textvariable=search_var, bg=p["bg_input"], fg=p["text"], insertbackground=p["plasma"], relief="flat", font=("Segoe UI", 9))
+        search_entry.pack(side="left", fill="x", expand=True, ipady=4, padx=(0, 6))
+
+        listbox = tk.Listbox(
+            win, bg=p["bg_card"], fg=p["text"], selectbackground=p["plasma"], selectforeground=p["dark"],
+            highlightbackground=p["border"], highlightthickness=1, font=("Consolas", 9), activestyle="none",
+        )
+        listbox.pack(fill="both", expand=True, padx=10, pady=(0, 8))
+
+        status_var = tk.StringVar(value="Double-click a folder to open, or select a file to attach.")
+
+        def render_entries(items: list[dict[str, object]]) -> None:
+            state["entries"] = items
+            listbox.delete(0, "end")
+            for item in items:
+                prefix = "[DIR]  " if item.get("type") == "dir" else "       "
+                listbox.insert("end", f"{prefix}{item.get('name', '')}")
+
+        def load_dir(target: str) -> None:
+            q = urllib.parse.urlencode({"path": target})
+            res = self._file_api_call(f"/files/list?{q}")
+            if not res.get("ok"):
+                status_var.set(str(res.get("error", "Cannot open path.")))
+                return
+            state["cwd"] = str(res.get("path", target))
+            path_var.set(str(state["cwd"]))
+            entries = res.get("entries") or []
+            assert isinstance(entries, list)
+            render_entries(entries)
+            status_var.set(f"{len(entries)} items")
+
+        def run_search(_e: object = None) -> None:
+            q_text = search_var.get().strip()
+            if not q_text:
+                load_dir(str(state["cwd"]))
+                return
+            q = urllib.parse.urlencode({"query": q_text, "root": str(state["cwd"])})
+            res = self._file_api_call(f"/files/search?{q}")
+            if not res.get("ok"):
+                status_var.set(str(res.get("error", "Search failed.")))
+                return
+            results = res.get("results") or []
+            assert isinstance(results, list)
+            render_entries(results)
+            status_var.set(f"Found {len(results)} match(es) for '{q_text}'")
+
+        search_entry.bind("<Return>", run_search)
+        tk.Button(
+            search_row, text="Search", command=run_search,
+            bg=p["plasma"], fg=p["dark"], relief="flat", font=("Consolas", 8, "bold"), padx=10, pady=4, cursor="hand2",
+        ).pack(side="right")
+
+        def selected_entry() -> dict[str, object] | None:
+            sel = listbox.curselection()
+            if not sel:
+                return None
+            entries = state["entries"]
+            assert isinstance(entries, list)
+            idx = sel[0]
+            return entries[idx] if 0 <= idx < len(entries) else None
+
+        def open_selected(_e: object = None) -> None:
+            item = selected_entry()
+            if not item:
+                return
+            if item.get("type") == "dir":
+                load_dir(str(item.get("path", "")))
+            else:
+                attach_selected()
+
+        def attach_selected() -> None:
+            item = selected_entry()
+            if not item:
+                return
+            if item.get("type") == "dir":
+                load_dir(str(item.get("path", "")))
+                return
+            fpath = str(item.get("path", ""))
+            res = self._file_api_call("/files/read", method="POST", body={"path": fpath})
+            if not res.get("ok"):
+                status_var.set(str(res.get("error", "Cannot read file.")))
+                return
+            content = str(res.get("content", ""))
+            snippet = f"File: {fpath}\n```\n{content[:4000]}\n```\n"
+            self.input_box.insert("end", snippet)
+            self.input_box.focus_set()
+            win.destroy()
+
+        def open_explorer() -> None:
+            item = selected_entry()
+            target = str(item.get("path")) if item else str(state["cwd"])
+            res = self._file_api_call("/files/open", method="POST", body={"path": target})
+            status_var.set("Opened in Explorer." if res.get("ok") else str(res.get("error", "Failed.")))
+
+        listbox.bind("<Double-Button-1>", open_selected)
+
+        foot = tk.Frame(win, bg=p["bg_sidebar"], padx=10, pady=8)
+        foot.pack(fill="x")
+        tk.Label(foot, textvariable=status_var, bg=p["bg_sidebar"], fg=p["text_dim"], font=("Consolas", 8)).pack(side="left", fill="x", expand=True)
+        tk.Button(foot, text="Open in Explorer", command=open_explorer, bg=p["pill_idle_bg"], fg=p["text"], relief="flat", font=("Consolas", 8, "bold"), padx=8, pady=4, cursor="hand2").pack(side="right", padx=(4, 0))
+        tk.Button(foot, text="Attach to Prompt", command=attach_selected, bg=p["plasma"], fg=p["dark"], relief="flat", font=("Consolas", 8, "bold"), padx=10, pady=4, cursor="hand2").pack(side="right")
+
+        load_dir("~")
 
     def _toggle_theme(self) -> None:
         self.theme = "light" if self.theme == "dark" else "dark"
@@ -892,6 +1115,7 @@ class ToothlessStudioApp:
         self.input_box.configure(bg=p["bg_input"], fg=p["text"], insertbackground=p["plasma"])
         self.btns.configure(bg=p["bg_card"])
         self.mic_btn.configure(bg=p["mic_bg"], fg=p["text"], activebackground=p["plasma"], activeforeground=p["dark"])
+        self.files_btn.configure(bg=p["mic_bg"], fg=p["text"], activebackground=p["plasma"], activeforeground=p["dark"])
         self.send_btn.configure(bg=p["plasma"], fg=p["dark"], activebackground=p["plasma_soft"], activeforeground=p["dark"])
 
         self._style_pills()
