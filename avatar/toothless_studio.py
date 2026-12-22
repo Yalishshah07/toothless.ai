@@ -662,11 +662,45 @@ class ToothlessStudioApp:
         self._on_send()
         return "break"
 
+    def _handle_slash_command(self, cmd: str) -> bool:
+        c = cmd.lower().split()[0]
+        if c == "/sleep":
+            self._set_walker_status("Zzz... sleeping", "sleep", ticks=60)
+            self._add_message("toothless", "Zzz... curled up for a nap. Type /idle to wake me up!")
+            return True
+        if c in ("/idle", "/wake"):
+            self._set_walker_status("Awake!", "happy", ticks=16)
+            self._add_message("toothless", "Awake and ready to help!")
+            return True
+        if c == "/mute":
+            self.muted = True
+            self.mute_btn.configure(text="🔇  SFX OFF")
+            self._add_message("toothless", "Sound effects muted.")
+            return True
+        if c == "/unmute":
+            self.muted = False
+            self.mute_btn.configure(text="🔊  SFX ON")
+            play_sfx([(460, 65), (620, 80)], self.muted)
+            self._add_message("toothless", "Sound effects ON!")
+            return True
+        if c == "/clear":
+            self._delete_current_chat()
+            return True
+        if c == "/help":
+            self._add_message(
+                "toothless",
+                "Local commands (0 tokens):\n/sleep — nap mode\n/idle — wake up\n/mute & /unmute — toggle SFX\n/clear — delete current chat",
+            )
+            return True
+        return False
+
     def _on_send(self) -> None:
         text = self.input_box.get("1.0", "end").strip()
         if not text:
             return
         self.input_box.delete("1.0", "end")
+        if text.startswith("/") and self._handle_slash_command(text):
+            return
         self._add_message("user", text)
         play_sfx([(260, 60), (360, 75)], self.muted)
         self._set_walker_status("Thinking...", "thinking", ticks=40)
