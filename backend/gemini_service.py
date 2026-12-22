@@ -196,6 +196,20 @@ class GeminiService:
         diagnostics: list[str] | None = None,
     ) -> str:
         persona = PERSONA_INSTRUCTIONS.get(self.persona, PERSONA_INSTRUCTIONS["socratic"])
+
+        # General study / conversation mode when user asks a non-code question or uses 'chat'
+        if action == "chat" or (not code.strip() and question.strip()):
+            return (
+                "You are Toothless, a playful, smart, dragon-themed AI study companion and friend. "
+                "The user may ask about ANY topic (science, math, history, exam prep, productivity, "
+                "study tips, or casual conversation — not just code). "
+                "Give a clear, helpful, fun answer in 2-5 concise sentences.\n\n"
+                f"User message: {question or code}\n\n"
+                "Return ONLY valid JSON matching this schema:\n"
+                '{"mood": "happy|hint|thinking|celebrate", "sound": "happy|hint", '
+                '"reply": "your helpful response", "issues": []}'
+            )
+
         diag_text = "\n".join(f"- {d}" for d in (diagnostics or [])) or "None reported."
         task_map = {
             "check": "Inspect the student's code for bugs, syntax issues, logic mistakes, or bad practices.",

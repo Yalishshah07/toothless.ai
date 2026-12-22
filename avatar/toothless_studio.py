@@ -348,7 +348,7 @@ class ToothlessStudioApp:
             side="left", padx=(0, 6)
         )
         self._mode_btns: dict[str, tk.Button] = {}
-        for code, label in (("check", "Check"), ("hint", "Hint"), ("explain", "Explain"), ("quiz", "Quiz")):
+        for code, label in (("chat", "Chat"), ("check", "Check"), ("hint", "Hint"), ("explain", "Explain"), ("quiz", "Quiz")):
             b = tk.Button(
                 mode_wrap,
                 text=label,
@@ -720,7 +720,7 @@ class ToothlessStudioApp:
                 {
                     "action": mode,
                     "language": lang,
-                    "code": text,
+                    "code": "" if mode == "chat" else text,
                     "question": text,
                     "diagnostics": [],
                     "model": model,

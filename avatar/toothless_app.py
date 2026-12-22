@@ -55,6 +55,7 @@ BTN_HOVER = "#38bdf8"
 BTN_DARK = "#06101f"
 
 IDLE_SECONDS_TO_ROAM = 60
+IDLE_SECONDS_TO_SLEEP = 180
 SPRITE_SIZE = 96
 
 
@@ -152,6 +153,7 @@ class ToothlessPet:
 
         self.muted = False
         self.sleeping = False
+        self.auto_sleeping = False
         self.mood = "peek"
         self.panel_open = False
         self.reply_visible = False
@@ -320,7 +322,14 @@ class ToothlessPet:
             self.sprite_label.configure(image=frames[self._frame_idx % len(frames)])
             self._frame_idx += 1
 
-        delay_ms = 125 if (self.roaming or self.returning) else 220
+        if self.roaming or self.returning:
+            delay_ms = 125
+        elif self.sleeping:
+            delay_ms = 1500  # Low-resource deep sleep mode
+        elif self.mood == "peek" and not self.panel_open and not self.reply_visible:
+            delay_ms = 420   # Gentle low-CPU edge peek
+        else:
+            delay_ms = 220
         self.root.after(delay_ms, self._animate_sprite)
 
     def _snap_to_edge(self, peeking: bool) -> None:
@@ -351,6 +360,9 @@ class ToothlessPet:
             self.root.geometry(f"+{x}+{y}")
 
     def _show_panel(self) -> None:
+        if self.auto_sleeping:
+            self.auto_sleeping = False
+            self.sleeping = False
         if self.roaming:
             self._begin_run_back()
             return
@@ -440,16 +452,32 @@ class ToothlessPet:
             self.mood = "peek"
             self._snap_to_edge(peeking=True)
 
-    # ---- Idle 60s roaming & smooth run-back ----
+    # ---- Idle 60s roaming, 180s auto-sleep (low resource), & smooth run-back ----
     def _start_idle_watcher(self) -> None:
         idle_s = get_system_idle_seconds()
-        if not self.roaming and not self.returning:
+
+        if self.auto_sleeping:
+            if idle_s < 1.0:
+                self.auto_sleeping = False
+                self.sleeping = False
+                self.mood = "peek"
+                self._snap_to_edge(peeking=True)
+        elif idle_s >= IDLE_SECONDS_TO_SLEEP and not self.panel_open and not self.reply_visible and not self.sleeping:
+            self.auto_sleeping = True
+            self.sleeping = True
+            if self.roaming:
+                self._begin_run_back()
+            elif not self.returning:
+                self._snap_to_edge(peeking=True)
+        elif not self.roaming and not self.returning:
             if idle_s >= IDLE_SECONDS_TO_ROAM and not self.panel_open and not self.reply_visible and not self.sleeping:
                 self._start_roaming()
         elif self.roaming and not self.returning:
             if idle_s < 1.0:
                 self._begin_run_back()
-        self.root.after(450, self._start_idle_watcher)
+
+        poll_ms = 1500 if self.sleeping else 500
+        self.root.after(poll_ms, self._start_idle_watcher)
 
     def _start_roaming(self) -> None:
         self.roaming = True
