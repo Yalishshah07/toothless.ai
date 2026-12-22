@@ -78,7 +78,7 @@ class ToothlessStudioApp:
 
         self.muted = False
         self.selected_lang = tk.StringVar(value="python")
-        self.selected_mode = tk.StringVar(value="check")
+        self.selected_mode = tk.StringVar(value="chat")
         self._model_aliases = {
             "Toothless Brain": "freellmapi:auto:toothless",
         }

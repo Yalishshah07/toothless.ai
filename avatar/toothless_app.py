@@ -582,7 +582,7 @@ class ToothlessPet:
     def _send_to_backend(self, order: str) -> None:
         try:
             payload = json.dumps({
-                "action": "check",
+                "action": "chat",
                 "language": "python",
                 "code": "",
                 "question": order,
