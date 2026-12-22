@@ -46,7 +46,7 @@ WS_URL = API_URL.replace("http://", "ws://").replace("https://", "wss://").rstri
 CHROMA_KEY = "#010203"
 
 IDLE_SECONDS_TO_ROAM = 20
-IDLE_SECONDS_TO_SLEEP = 30
+IDLE_SECONDS_TO_SLEEP = 90
 SPRITE_SIZE = 96
 
 
@@ -469,17 +469,13 @@ class ToothlessPet:
             self.mood = "peek"
             self._snap_to_edge(peeking=True)
 
-    # ---- Idle 60s roaming, 180s auto-sleep (low resource), & smooth run-back ----
+    # ---- Idle 20s roaming, 90s auto-sleep (wakes only on hover or /idle) ----
     def _start_idle_watcher(self) -> None:
         idle_s = get_system_idle_seconds()
 
-        if self.auto_sleeping:
-            if idle_s < 1.0:
-                self.auto_sleeping = False
-                self.sleeping = False
-                self.mood = "peek"
-                self._snap_to_edge(peeking=True)
-        elif idle_s >= IDLE_SECONDS_TO_SLEEP and not self.panel_open and not self.reply_visible and not self.sleeping:
+        if self.sleeping:
+            pass  # Stay asleep until user hovers over Toothless (or types /idle)
+        elif idle_s >= IDLE_SECONDS_TO_SLEEP and not self.panel_open and not self.reply_visible:
             self.auto_sleeping = True
             self.sleeping = True
             if self.roaming:
