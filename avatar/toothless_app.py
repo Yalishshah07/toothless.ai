@@ -450,8 +450,9 @@ class ToothlessPet:
 
     def _show_toast(self, message: str, mood: str = "happy", ms: int = 6000) -> None:
         self._last_interaction = time.monotonic()
-        self.auto_sleeping = False
-        self.sleeping = False
+        if mood != "sleep":
+            self.auto_sleeping = False
+            self.sleeping = False
         self.roaming = False
         self.returning = False
         self._last_toast_msg = message
