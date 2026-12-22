@@ -45,8 +45,8 @@ WS_URL = API_URL.replace("http://", "ws://").replace("https://", "wss://").rstri
 
 CHROMA_KEY = "#010203"
 
-IDLE_SECONDS_TO_ROAM = 60
-IDLE_SECONDS_TO_SLEEP = 180
+IDLE_SECONDS_TO_ROAM = 20
+IDLE_SECONDS_TO_SLEEP = 30
 SPRITE_SIZE = 96
 
 
