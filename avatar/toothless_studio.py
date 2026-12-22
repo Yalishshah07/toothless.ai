@@ -79,8 +79,14 @@ class ToothlessStudioApp:
         self.muted = False
         self.selected_lang = tk.StringVar(value="python")
         self.selected_mode = tk.StringVar(value="check")
-        self.selected_model = tk.StringVar(value="ollama:qwen2.5-coder:3b")
+        self._model_aliases = {
+            "Toothless Brain": "freellmapi:auto:toothless",
+        }
+        self._id_to_alias = {v: k for k, v in self._model_aliases.items()}
+        self.selected_model = tk.StringVar(value="Toothless Brain")
         self.available_models = [
+            "Toothless Brain",
+            "freellmapi:auto",
             "ollama:qwen2.5-coder:3b",
             "gemini-3.8-flash",
             "gemini-4-helium",
@@ -709,25 +715,33 @@ class ToothlessStudioApp:
             pass
 
     def _update_model_menu(self, models: list[str], current: str) -> None:
-        self.available_models = models
+        display_models = ["Toothless Brain"]
+        for m in models:
+            if m == "freellmapi:auto:toothless":
+                continue
+            display_models.append(m)
+
+        self.available_models = display_models
         menu = self.model_menu["menu"]
         menu.delete(0, "end")
-        for name in models:
+        for name in display_models:
             menu.add_command(
                 label=name,
                 command=lambda n=name: (self.selected_model.set(n), self._on_model_change(n)),
             )
-        if current and current in models:
-            self.selected_model.set(current)
-        elif models:
-            self.selected_model.set(models[0])
+        mapped_current = self._id_to_alias.get(current, current)
+        if mapped_current and mapped_current in display_models:
+            self.selected_model.set(mapped_current)
+        else:
+            self.selected_model.set("Toothless Brain")
 
-    def _on_model_change(self, model_name: str) -> None:
-        self._set_walker_status(f"Brain: {model_name}", "happy", ticks=16)
+    def _on_model_change(self, display_name: str) -> None:
+        model_id = self._model_aliases.get(display_name, display_name)
+        self._set_walker_status(f"Brain: {display_name}", "happy", ticks=16)
 
         def _post() -> None:
             try:
-                payload = json.dumps({"model": model_name}).encode("utf-8")
+                payload = json.dumps({"model": model_id}).encode("utf-8")
                 req = urllib.request.Request(
                     f"{API_URL}/model",
                     data=payload,
@@ -743,7 +757,8 @@ class ToothlessStudioApp:
     def _call_backend(self, text: str) -> None:
         lang = self.selected_lang.get()
         mode = self.selected_mode.get()
-        model = self.selected_model.get()
+        choice = self.selected_model.get()
+        model = self._model_aliases.get(choice, choice)
         try:
             payload = json.dumps(
                 {

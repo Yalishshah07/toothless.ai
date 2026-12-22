@@ -51,7 +51,7 @@ PERSONA_INSTRUCTIONS = {
 class GeminiService:
     def __init__(self) -> None:
         self.api_key = os.getenv("GEMINI_API_KEY", "").strip()
-        self.model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash").strip()
+        self.model = os.getenv("GEMINI_MODEL", "freellmapi:auto:toothless").strip()
         self.persona = os.getenv("TOOTHLESS_PERSONA", "socratic").strip().lower()
         self._client = None
 
