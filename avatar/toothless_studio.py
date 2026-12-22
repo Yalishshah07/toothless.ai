@@ -18,32 +18,16 @@ from pathlib import Path
 
 from PIL import Image, ImageOps, ImageTk
 
+from theme_config import STUDIO_THEMES, get_strips_dir, load_theme, save_theme
+
 try:
     import winsound
 except ImportError:
     winsound = None
 
 APP_DIR = Path(__file__).resolve().parent
-SPRITES_DIR = APP_DIR / "assets" / "sprites"
 DB_PATH = APP_DIR.parent / "backend" / "toothless.db"
 API_URL = os.getenv("TOOTHLESS_API_URL", "http://127.0.0.1:8765")
-
-# HTTYD Night Fury Arcade Palette
-BG_ROOT = "#050912"
-BG_SIDEBAR = "#080f1d"
-BG_CHAT = "#070c17"
-BG_CARD = "#0c1629"
-BG_USER = "#102341"
-BG_BOT = "#0a1324"
-BG_INPUT = "#0c172b"
-BORDER = "#1e3a5f"
-PLASMA = "#38bdf8"
-PLASMA_SOFT = "#7dd3fc"
-GOLD = "#fbbf24"
-OK = "#34d399"
-TEXT = "#e6f2ff"
-TEXT_DIM = "#8fb3d9"
-DARK = "#050b16"
 
 
 def load_stats() -> tuple[int, int, int, int]:
@@ -78,11 +62,13 @@ def play_sfx(tones: list[tuple[int, int]], muted: bool) -> None:
 
 class ToothlessStudioApp:
     def __init__(self) -> None:
+        self.theme = load_theme()
+        p = self._pal()
         self.root = tk.Tk()
-        self.root.title("Toothless Studio — Night Fury Arcade")
+        self.root.title(p["window_title"])
         self.root.geometry("1040x680")
         self.root.minsize(820, 540)
-        self.root.configure(bg=BG_ROOT)
+        self.root.configure(bg=p["bg_root"])
         icon_path = APP_DIR / "assets" / "toothless.ico"
         if icon_path.exists():
             try:
@@ -110,6 +96,7 @@ class ToothlessStudioApp:
         self.current_session = 0
 
         # Walker animation state (Toothless patrolling along the chat box rim)
+        self._theme_sprites: dict[str, dict[str, object]] = {}
         self._walk_sprites_r: list[ImageTk.PhotoImage] = []
         self._walk_sprites_l: list[ImageTk.PhotoImage] = []
         self._mood_sprites: dict[str, ImageTk.PhotoImage] = {}
@@ -119,18 +106,29 @@ class ToothlessStudioApp:
         self._walker_paused_ticks = 0
         self._walker_mood = "walk"  # walk | thinking | happy | hint | sleep
         self._walker_item: int | None = None
+        self._walker_line_item: int | None = None
         self._bubble_text_item: int | None = None
         self._canvas_width = 760
 
-        self._load_sprites()
+        self._load_sprites_for_theme(self.theme)
         self._build_layout()
         self._refresh_stats()
         threading.Thread(target=self._fetch_models, daemon=True).start()
         self._load_saved_history()
         self._animate_walker()
 
-    def _load_sprites(self) -> None:
-        strips_dir = APP_DIR / "assets" / "nightscale" / "strips"
+    def _pal(self) -> dict[str, str]:
+        return STUDIO_THEMES[self.theme]
+
+    def _load_sprites_for_theme(self, theme: str) -> None:
+        if theme in self._theme_sprites:
+            cached = self._theme_sprites[theme]
+            self._walk_sprites_r = cached["walk_r"]  # type: ignore[assignment]
+            self._walk_sprites_l = cached["walk_l"]  # type: ignore[assignment]
+            self._mood_sprites = cached["moods"]  # type: ignore[assignment]
+            return
+
+        strips_dir = get_strips_dir(theme)
 
         def _load_strip_frames(filename: str, count: int, size: int = 72, flip: bool = False) -> list[ImageTk.PhotoImage]:
             path = strips_dir / filename
@@ -148,9 +146,9 @@ class ToothlessStudioApp:
                 frames.append(ImageTk.PhotoImage(cell))
             return frames
 
-        # Walking/running cycle frames from crisp Nightscale strips
-        self._walk_sprites_r = _load_strip_frames("run_128px_4f.png", 4, size=72, flip=False)
-        self._walk_sprites_l = _load_strip_frames("run_128px_4f.png", 4, size=72, flip=True)
+        walk_r = _load_strip_frames("run_128px_4f.png", 4, size=72, flip=False)
+        walk_l = _load_strip_frames("run_128px_4f.png", 4, size=72, flip=True)
+        moods: dict[str, ImageTk.PhotoImage] = {}
 
         for mood, fname, count in (
             ("idle", "idle_128px_5f.png", 5),
@@ -162,175 +160,202 @@ class ToothlessStudioApp:
         ):
             frames = _load_strip_frames(fname, count, size=72)
             if frames:
-                self._mood_sprites[mood] = frames[0]
+                moods[mood] = frames[0]
 
-        # Fallback if walk frames missing
-        if not self._walk_sprites_r and "idle" in self._mood_sprites:
-            self._walk_sprites_r.append(self._mood_sprites["idle"])
-            self._walk_sprites_l.append(self._mood_sprites["idle"])
+        if not walk_r and "idle" in moods:
+            walk_r.append(moods["idle"])
+            walk_l.append(moods["idle"])
+
+        self._theme_sprites[theme] = {
+            "walk_r": walk_r,
+            "walk_l": walk_l,
+            "moods": moods,
+        }
+        self._walk_sprites_r = walk_r
+        self._walk_sprites_l = walk_l
+        self._mood_sprites = moods
 
     def _build_layout(self) -> None:
+        p = self._pal()
         # Left Sidebar (AI app history + HUD)
-        self.sidebar = tk.Frame(self.root, bg=BG_SIDEBAR, width=230, highlightbackground=BORDER, highlightthickness=1)
+        self.sidebar = tk.Frame(self.root, bg=p["bg_sidebar"], width=230, highlightbackground=p["border"], highlightthickness=1)
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
 
-        brand = tk.Frame(self.sidebar, bg=BG_SIDEBAR, padx=14, pady=14)
-        brand.pack(fill="x")
-        tk.Label(
-            brand,
+        self.brand = tk.Frame(self.sidebar, bg=p["bg_sidebar"], padx=14, pady=14)
+        self.brand.pack(fill="x")
+        self.brand_title = tk.Label(
+            self.brand,
             text="TOOTHLESS",
-            bg=BG_SIDEBAR,
-            fg=PLASMA,
+            bg=p["bg_sidebar"],
+            fg=p["plasma"],
             font=("Consolas", 14, "bold"),
-        ).pack(anchor="w")
-        tk.Label(
-            brand,
-            text="NIGHT FURY ARCADE",
-            bg=BG_SIDEBAR,
-            fg=TEXT_DIM,
+        )
+        self.brand_title.pack(anchor="w")
+        self.brand_sub = tk.Label(
+            self.brand,
+            text=p["subtitle"],
+            bg=p["bg_sidebar"],
+            fg=p["text_dim"],
             font=("Consolas", 7, "bold"),
-        ).pack(anchor="w")
+        )
+        self.brand_sub.pack(anchor="w")
 
-        new_btn = tk.Button(
+        self.new_btn = tk.Button(
             self.sidebar,
             text="+  NEW FLIGHT",
             command=self._new_session,
-            bg="#0e2240",
-            fg=TEXT,
-            activebackground=PLASMA,
-            activeforeground=DARK,
+            bg=p["btn_new_bg"],
+            fg=p["text"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
             relief="flat",
             font=("Consolas", 9, "bold"),
             pady=8,
             cursor="hand2",
-            highlightbackground=PLASMA,
+            highlightbackground=p["plasma"],
             highlightthickness=1,
         )
-        new_btn.pack(fill="x", padx=14, pady=(0, 6))
+        self.new_btn.pack(fill="x", padx=14, pady=(0, 6))
 
-        clear_btn = tk.Button(
+        self.clear_btn = tk.Button(
             self.sidebar,
             text="🗑  DELETE CHAT",
             command=self._delete_current_chat,
-            bg="#1a1122",
-            fg="#fda4af",
-            activebackground="#fb7185",
-            activeforeground=DARK,
+            bg=p["btn_del_bg"],
+            fg=p["btn_del_fg"],
+            activebackground=p["btn_del_active"],
+            activeforeground=p["dark"],
             relief="flat",
             font=("Consolas", 8, "bold"),
             pady=6,
             cursor="hand2",
-            highlightbackground="#881337",
+            highlightbackground=p["btn_del_border"],
             highlightthickness=1,
         )
-        clear_btn.pack(fill="x", padx=14, pady=(0, 12))
+        self.clear_btn.pack(fill="x", padx=14, pady=(0, 12))
 
-        tk.Label(
+        self.recent_lbl = tk.Label(
             self.sidebar,
             text="RECENT FLIGHTS",
-            bg=BG_SIDEBAR,
-            fg=TEXT_DIM,
+            bg=p["bg_sidebar"],
+            fg=p["text_dim"],
             font=("Consolas", 7, "bold"),
             padx=14,
-        ).pack(anchor="w")
+        )
+        self.recent_lbl.pack(anchor="w")
 
-        self.history_list = tk.Frame(self.sidebar, bg=BG_SIDEBAR, padx=10, pady=6)
+        self.history_list = tk.Frame(self.sidebar, bg=p["bg_sidebar"], padx=10, pady=6)
         self.history_list.pack(fill="both", expand=True)
         self._render_history()
 
         # Model Dropdown Card (right above HUD)
-        model_card = tk.Frame(
-            self.sidebar, bg=BG_CARD, highlightbackground=PLASMA, highlightthickness=1, padx=10, pady=8
+        self.model_card = tk.Frame(
+            self.sidebar, bg=p["bg_card"], highlightbackground=p["plasma"], highlightthickness=1, padx=10, pady=8
         )
-        model_card.pack(fill="x", padx=10, pady=(0, 8))
-        tk.Label(
-            model_card,
+        self.model_card.pack(fill="x", padx=10, pady=(0, 8))
+        self.model_lbl = tk.Label(
+            self.model_card,
             text="DRAGON BRAIN (MODEL)",
-            bg=BG_CARD,
-            fg=PLASMA_SOFT,
+            bg=p["bg_card"],
+            fg=p["plasma_soft"],
             font=("Consolas", 7, "bold"),
-        ).pack(anchor="w", pady=(0, 4))
+        )
+        self.model_lbl.pack(anchor="w", pady=(0, 4))
 
         self.model_menu = tk.OptionMenu(
-            model_card,
+            self.model_card,
             self.selected_model,
             *self.available_models,
             command=self._on_model_change,
         )
         self.model_menu.configure(
-            bg=BG_SIDEBAR,
-            fg=TEXT,
-            activebackground=PLASMA,
-            activeforeground=DARK,
+            bg=p["bg_sidebar"],
+            fg=p["text"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
             highlightthickness=1,
-            highlightbackground=BORDER,
+            highlightbackground=p["border"],
             relief="flat",
             font=("Consolas", 8, "bold"),
             anchor="w",
         )
         self.model_menu["menu"].configure(
-            bg=BG_SIDEBAR,
-            fg=TEXT,
-            activebackground=PLASMA,
-            activeforeground=DARK,
+            bg=p["bg_sidebar"],
+            fg=p["text"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
             font=("Consolas", 8),
         )
         self.model_menu.pack(fill="x")
 
-        # Bottom HUD card in sidebar (XP + Streak + Token Meter)
-        hud = tk.Frame(self.sidebar, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1, padx=12, pady=10)
-        hud.pack(fill="x", padx=10, pady=10)
+        # Bottom HUD card in sidebar (XP + Streak + Token Meter + Theme + SFX)
+        self.hud = tk.Frame(self.sidebar, bg=p["bg_card"], highlightbackground=p["border"], highlightthickness=1, padx=12, pady=10)
+        self.hud.pack(fill="x", padx=10, pady=10)
 
-        self.hud_xp = tk.Label(hud, text="★ 0 XP  •  1D", bg=BG_CARD, fg=GOLD, font=("Consolas", 9, "bold"))
+        self.hud_xp = tk.Label(self.hud, text="★ 0 XP  •  1D", bg=p["bg_card"], fg=p["gold"], font=("Consolas", 9, "bold"))
         self.hud_xp.pack(anchor="w")
 
         self.hud_tokens = tk.Label(
-            hud,
+            self.hud,
             text="TOKENS: 0 / 100,000",
-            bg=BG_CARD,
-            fg=PLASMA_SOFT,
+            bg=p["bg_card"],
+            fg=p["plasma_soft"],
             font=("Consolas", 7, "bold"),
         )
         self.hud_tokens.pack(anchor="w", pady=(6, 3))
 
-        self.token_bar_canvas = tk.Canvas(hud, height=8, bg=BG_ROOT, highlightthickness=1, highlightbackground=BORDER)
+        self.token_bar_canvas = tk.Canvas(self.hud, height=8, bg=p["bg_root"], highlightthickness=1, highlightbackground=p["border"])
         self.token_bar_canvas.pack(fill="x")
-        self.token_bar_fill = self.token_bar_canvas.create_rectangle(0, 0, 6, 8, fill=PLASMA, width=0)
+        self.token_bar_fill = self.token_bar_canvas.create_rectangle(0, 0, 6, 8, fill=p["plasma"], width=0)
 
-        self.mute_btn = tk.Button(
-            hud,
-            text="🔊  SFX ON",
-            command=self._toggle_mute,
-            bg=BG_SIDEBAR,
-            fg=TEXT_DIM,
-            activebackground=PLASMA,
-            activeforeground=DARK,
+        self.theme_btn = tk.Button(
+            self.hud,
+            text="☀  LIGHT FURY" if self.theme == "dark" else "☾  NIGHT FURY",
+            command=self._toggle_theme,
+            bg=p["bg_sidebar"],
+            fg=p["plasma"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
             relief="flat",
             font=("Consolas", 8, "bold"),
             pady=4,
             cursor="hand2",
         )
-        self.mute_btn.pack(fill="x", pady=(8, 0))
+        self.theme_btn.pack(fill="x", pady=(8, 0))
+
+        self.mute_btn = tk.Button(
+            self.hud,
+            text="🔊  SFX ON",
+            command=self._toggle_mute,
+            bg=p["bg_sidebar"],
+            fg=p["text_dim"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
+            relief="flat",
+            font=("Consolas", 8, "bold"),
+            pady=4,
+            cursor="hand2",
+        )
+        self.mute_btn.pack(fill="x", pady=(4, 0))
 
         # Main Area
-        main = tk.Frame(self.root, bg=BG_ROOT)
-        main.pack(side="left", fill="both", expand=True)
+        self.main = tk.Frame(self.root, bg=p["bg_root"])
+        self.main.pack(side="left", fill="both", expand=True)
 
         # Top Control Bar (Language + Study Mode pills)
-        topbar = tk.Frame(main, bg=BG_SIDEBAR, height=48, highlightbackground=BORDER, highlightthickness=1)
-        topbar.pack(fill="x")
-        topbar.pack_propagate(False)
+        self.topbar = tk.Frame(self.main, bg=p["bg_sidebar"], height=48, highlightbackground=p["border"], highlightthickness=1)
+        self.topbar.pack(fill="x")
+        self.topbar.pack_propagate(False)
 
-        lang_wrap = tk.Frame(topbar, bg=BG_SIDEBAR)
-        lang_wrap.pack(side="left", padx=14, pady=9)
-        tk.Label(lang_wrap, text="LANG:", bg=BG_SIDEBAR, fg=TEXT_DIM, font=("Consolas", 8, "bold")).pack(
-            side="left", padx=(0, 6)
-        )
+        self.lang_wrap = tk.Frame(self.topbar, bg=p["bg_sidebar"])
+        self.lang_wrap.pack(side="left", padx=14, pady=9)
+        self.lang_lbl = tk.Label(self.lang_wrap, text="LANG:", bg=p["bg_sidebar"], fg=p["text_dim"], font=("Consolas", 8, "bold"))
+        self.lang_lbl.pack(side="left", padx=(0, 6))
         self._lang_btns: dict[str, tk.Button] = {}
         for code, label in (("cpp", "C++"), ("python", "Python"), ("html", "HTML"), ("javascript", "JS")):
             b = tk.Button(
-                lang_wrap,
+                self.lang_wrap,
                 text=label,
                 command=lambda c=code: self._set_lang(c),
                 relief="flat",
@@ -342,15 +367,14 @@ class ToothlessStudioApp:
             b.pack(side="left", padx=2)
             self._lang_btns[code] = b
 
-        mode_wrap = tk.Frame(topbar, bg=BG_SIDEBAR)
-        mode_wrap.pack(side="right", padx=14, pady=9)
-        tk.Label(mode_wrap, text="MODE:", bg=BG_SIDEBAR, fg=TEXT_DIM, font=("Consolas", 8, "bold")).pack(
-            side="left", padx=(0, 6)
-        )
+        self.mode_wrap = tk.Frame(self.topbar, bg=p["bg_sidebar"])
+        self.mode_wrap.pack(side="right", padx=14, pady=9)
+        self.mode_lbl = tk.Label(self.mode_wrap, text="MODE:", bg=p["bg_sidebar"], fg=p["text_dim"], font=("Consolas", 8, "bold"))
+        self.mode_lbl.pack(side="left", padx=(0, 6))
         self._mode_btns: dict[str, tk.Button] = {}
         for code, label in (("chat", "Chat"), ("check", "Check"), ("hint", "Hint"), ("explain", "Explain"), ("quiz", "Quiz")):
             b = tk.Button(
-                mode_wrap,
+                self.mode_wrap,
                 text=label,
                 command=lambda c=code: self._set_mode(c),
                 relief="flat",
@@ -365,12 +389,12 @@ class ToothlessStudioApp:
         self._style_pills()
 
         # Chat Scroll Area (with subtle arcade card border)
-        chat_outer = tk.Frame(main, bg=BG_CHAT, highlightbackground=PLASMA, highlightthickness=1)
-        chat_outer.pack(fill="both", expand=True, padx=14, pady=(12, 0))
+        self.chat_outer = tk.Frame(self.main, bg=p["bg_chat"], highlightbackground=p["plasma"], highlightthickness=1)
+        self.chat_outer.pack(fill="both", expand=True, padx=14, pady=(12, 0))
 
-        self.chat_canvas = tk.Canvas(chat_outer, bg=BG_CHAT, highlightthickness=0, bd=0)
-        scrollbar = tk.Scrollbar(chat_outer, orient="vertical", command=self.chat_canvas.yview)
-        self.chat_inner = tk.Frame(self.chat_canvas, bg=BG_CHAT)
+        self.chat_canvas = tk.Canvas(self.chat_outer, bg=p["bg_chat"], highlightthickness=0, bd=0)
+        scrollbar = tk.Scrollbar(self.chat_outer, orient="vertical", command=self.chat_canvas.yview)
+        self.chat_inner = tk.Frame(self.chat_canvas, bg=p["bg_chat"])
 
         self.chat_inner.bind(
             "<Configure>",
@@ -390,10 +414,10 @@ class ToothlessStudioApp:
         )
 
         # Animated Toothless Stage — walks right across the TOP of the prompt/composer box!
-        self.walk_canvas = tk.Canvas(main, height=74, bg=BG_ROOT, highlightthickness=0, bd=0)
+        self.walk_canvas = tk.Canvas(self.main, height=74, bg=p["bg_root"], highlightthickness=0, bd=0)
         self.walk_canvas.pack(fill="x", padx=14, pady=(2, 0))
         self.walk_canvas.bind("<Configure>", lambda e: setattr(self, "_canvas_width", max(200, e.width)))
-        self.walk_canvas.create_line(0, 72, 2000, 72, fill=PLASMA, width=2)
+        self._walker_line_item = self.walk_canvas.create_line(0, 72, 2000, 72, fill=p["plasma"], width=2)
 
         if self._walk_sprites_r:
             self._walker_item = self.walk_canvas.create_image(
@@ -403,20 +427,20 @@ class ToothlessStudioApp:
             self._walker_x,
             12,
             text="",
-            fill=PLASMA_SOFT,
+            fill=p["plasma_soft"],
             font=("Consolas", 8, "bold"),
         )
 
         # Bottom Composer (Prompt box + Mic + Send)
-        composer = tk.Frame(main, bg=BG_CARD, highlightbackground=PLASMA, highlightthickness=2, padx=10, pady=8)
-        composer.pack(fill="x", padx=14, pady=(0, 12))
+        self.composer = tk.Frame(self.main, bg=p["bg_card"], highlightbackground=p["plasma"], highlightthickness=2, padx=10, pady=8)
+        self.composer.pack(fill="x", padx=14, pady=(0, 12))
 
         self.input_box = tk.Text(
-            composer,
+            self.composer,
             height=3,
-            bg=BG_INPUT,
-            fg=TEXT,
-            insertbackground=PLASMA,
+            bg=p["bg_input"],
+            fg=p["text"],
+            insertbackground=p["plasma"],
             relief="flat",
             font=("Segoe UI", 10),
             wrap="word",
@@ -426,48 +450,49 @@ class ToothlessStudioApp:
         self.input_box.pack(side="left", fill="x", expand=True, padx=(0, 8))
         self.input_box.bind("<Return>", self._on_enter_send)
 
-        btns = tk.Frame(composer, bg=BG_CARD)
-        btns.pack(side="right", fill="y")
+        self.btns = tk.Frame(self.composer, bg=p["bg_card"])
+        self.btns.pack(side="right", fill="y")
 
-        mic_btn = tk.Button(
-            btns,
+        self.mic_btn = tk.Button(
+            self.btns,
             text="🎤 MIC",
             command=self._on_mic,
-            bg="#102240",
-            fg=TEXT,
-            activebackground=PLASMA,
-            activeforeground=DARK,
+            bg=p["mic_bg"],
+            fg=p["text"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
             relief="flat",
             font=("Consolas", 8, "bold"),
             padx=10,
             pady=6,
             cursor="hand2",
         )
-        mic_btn.pack(fill="x", pady=(0, 5))
+        self.mic_btn.pack(fill="x", pady=(0, 5))
 
-        send_btn = tk.Button(
-            btns,
+        self.send_btn = tk.Button(
+            self.btns,
             text="SEND ▶",
             command=self._on_send,
-            bg=PLASMA,
-            fg=DARK,
-            activebackground=PLASMA_SOFT,
-            activeforeground=DARK,
+            bg=p["plasma"],
+            fg=p["dark"],
+            activebackground=p["plasma_soft"],
+            activeforeground=p["dark"],
             relief="flat",
             font=("Consolas", 9, "bold"),
             padx=12,
             pady=6,
             cursor="hand2",
         )
-        send_btn.pack(fill="x")
+        self.send_btn.pack(fill="x")
 
     def _style_pills(self) -> None:
+        p = self._pal()
         for code, b in self._lang_btns.items():
             active = code == self.selected_lang.get()
-            b.configure(bg=PLASMA if active else "#10203a", fg=DARK if active else TEXT_DIM)
+            b.configure(bg=p["plasma"] if active else p["pill_idle_bg"], fg=p["dark"] if active else p["text_dim"])
         for code, b in self._mode_btns.items():
             active = code == self.selected_mode.get()
-            b.configure(bg=GOLD if active else "#10203a", fg=DARK if active else TEXT_DIM)
+            b.configure(bg=p["gold"] if active else p["pill_idle_bg"], fg=p["dark"] if active else p["text_dim"])
 
     def _set_lang(self, code: str) -> None:
         self.selected_lang.set(code)
@@ -480,20 +505,22 @@ class ToothlessStudioApp:
         self._set_walker_status(f"Mode: {code.upper()}", "hint", ticks=14)
 
     def _render_history(self) -> None:
+        p = self._pal()
         for child in self.history_list.winfo_children():
             child.destroy()
         for idx, s in enumerate(self.sessions):
             active = idx == self.current_session
-            row = tk.Frame(self.history_list, bg="#122444" if active else BG_SIDEBAR)
+            row_bg = p["hist_active_bg"] if active else p["bg_sidebar"]
+            row = tk.Frame(self.history_list, bg=row_bg)
             row.pack(fill="x", pady=2)
             btn = tk.Button(
                 row,
                 text=f"▸  {s['title']}",
                 command=lambda i=idx: self._switch_session(i),
-                bg="#122444" if active else BG_SIDEBAR,
-                fg=PLASMA_SOFT if active else TEXT_DIM,
-                activebackground="#17305a",
-                activeforeground=TEXT,
+                bg=row_bg,
+                fg=p["plasma_soft"] if active else p["text_dim"],
+                activebackground=p["hist_hover_bg"],
+                activeforeground=p["text"],
                 relief="flat",
                 anchor="w",
                 font=("Segoe UI", 9),
@@ -507,10 +534,10 @@ class ToothlessStudioApp:
                 row,
                 text="×",
                 command=lambda i=idx: self._delete_session(i),
-                bg="#122444" if active else BG_SIDEBAR,
-                fg=TEXT_DIM,
-                activebackground="#fb7185",
-                activeforeground=DARK,
+                bg=row_bg,
+                fg=p["text_dim"],
+                activebackground=p["btn_del_active"],
+                activeforeground=p["dark"],
                 relief="flat",
                 font=("Segoe UI", 9, "bold"),
                 padx=6,
@@ -581,14 +608,16 @@ class ToothlessStudioApp:
         self._render_bubble(role, text, tokens, model)
 
     def _render_bubble(self, role: str, text: str, tokens: int = 0, model: str = "") -> None:
+        p = self._pal()
         is_user = role == "user"
-        row = tk.Frame(self.chat_inner, bg=BG_CHAT, padx=14, pady=6)
+        row = tk.Frame(self.chat_inner, bg=p["bg_chat"], padx=14, pady=6)
         row.pack(fill="x")
 
+        card_bg = p["bg_user"] if is_user else p["bg_bot"]
         card = tk.Frame(
             row,
-            bg=BG_USER if is_user else BG_BOT,
-            highlightbackground=BORDER if is_user else PLASMA,
+            bg=card_bg,
+            highlightbackground=p["border"] if is_user else p["plasma"],
             highlightthickness=1,
             padx=12,
             pady=9,
@@ -604,16 +633,16 @@ class ToothlessStudioApp:
         tk.Label(
             card,
             text=meta,
-            bg=BG_USER if is_user else BG_BOT,
-            fg=GOLD if is_user else PLASMA_SOFT,
+            bg=card_bg,
+            fg=p["gold"] if is_user else p["plasma_soft"],
             font=("Consolas", 7, "bold"),
         ).pack(anchor="w", pady=(0, 3))
 
         tk.Label(
             card,
             text=text,
-            bg=BG_USER if is_user else BG_BOT,
-            fg=TEXT,
+            bg=card_bg,
+            fg=p["text"],
             font=("Segoe UI", 10),
             justify="left",
             wraplength=580,
@@ -768,6 +797,107 @@ class ToothlessStudioApp:
                 self.root.after(0, lambda: self._finish_reply(f"Mic error: {exc}", "error", 0))
 
         threading.Thread(target=_worker, daemon=True).start()
+
+    def _toggle_theme(self) -> None:
+        self.theme = "light" if self.theme == "dark" else "dark"
+        save_theme(self.theme)
+        self._apply_theme()
+
+    def _apply_theme(self) -> None:
+        p = self._pal()
+        self._load_sprites_for_theme(self.theme)
+
+        self.root.title(p["window_title"])
+        self.root.configure(bg=p["bg_root"])
+        self.sidebar.configure(bg=p["bg_sidebar"], highlightbackground=p["border"])
+        self.brand.configure(bg=p["bg_sidebar"])
+        self.brand_title.configure(bg=p["bg_sidebar"], fg=p["plasma"])
+        self.brand_sub.configure(bg=p["bg_sidebar"], fg=p["text_dim"], text=p["subtitle"])
+
+        self.new_btn.configure(
+            bg=p["btn_new_bg"],
+            fg=p["text"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
+            highlightbackground=p["plasma"],
+        )
+        self.clear_btn.configure(
+            bg=p["btn_del_bg"],
+            fg=p["btn_del_fg"],
+            activebackground=p["btn_del_active"],
+            activeforeground=p["dark"],
+            highlightbackground=p["btn_del_border"],
+        )
+        self.recent_lbl.configure(bg=p["bg_sidebar"], fg=p["text_dim"])
+        self.history_list.configure(bg=p["bg_sidebar"])
+
+        self.model_card.configure(bg=p["bg_card"], highlightbackground=p["plasma"])
+        self.model_lbl.configure(bg=p["bg_card"], fg=p["plasma_soft"])
+        self.model_menu.configure(
+            bg=p["bg_sidebar"],
+            fg=p["text"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
+            highlightbackground=p["border"],
+        )
+        self.model_menu["menu"].configure(
+            bg=p["bg_sidebar"],
+            fg=p["text"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
+        )
+
+        self.hud.configure(bg=p["bg_card"], highlightbackground=p["border"])
+        self.hud_xp.configure(bg=p["bg_card"], fg=p["gold"])
+        self.hud_tokens.configure(bg=p["bg_card"], fg=p["plasma_soft"])
+        self.token_bar_canvas.configure(bg=p["bg_root"], highlightbackground=p["border"])
+        self.token_bar_canvas.itemconfigure(self.token_bar_fill, fill=p["plasma"])
+
+        self.theme_btn.configure(
+            text="☀  LIGHT FURY" if self.theme == "dark" else "☾  NIGHT FURY",
+            bg=p["bg_sidebar"],
+            fg=p["plasma"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
+        )
+        self.mute_btn.configure(
+            bg=p["bg_sidebar"],
+            fg=p["text_dim"],
+            activebackground=p["plasma"],
+            activeforeground=p["dark"],
+        )
+
+        self.main.configure(bg=p["bg_root"])
+        self.topbar.configure(bg=p["bg_sidebar"], highlightbackground=p["border"])
+        self.lang_wrap.configure(bg=p["bg_sidebar"])
+        self.lang_lbl.configure(bg=p["bg_sidebar"], fg=p["text_dim"])
+        self.mode_wrap.configure(bg=p["bg_sidebar"])
+        self.mode_lbl.configure(bg=p["bg_sidebar"], fg=p["text_dim"])
+
+        self.chat_outer.configure(bg=p["bg_chat"], highlightbackground=p["plasma"])
+        self.chat_canvas.configure(bg=p["bg_chat"])
+        self.chat_inner.configure(bg=p["bg_chat"])
+
+        self.walk_canvas.configure(bg=p["bg_root"])
+        if self._walker_line_item is not None:
+            self.walk_canvas.itemconfigure(self._walker_line_item, fill=p["plasma"])
+        if self._bubble_text_item is not None:
+            self.walk_canvas.itemconfigure(self._bubble_text_item, fill=p["plasma_soft"])
+        if self._walker_item is not None:
+            frames = self._walk_sprites_r if self._walker_dir > 0 else self._walk_sprites_l
+            if frames:
+                self.walk_canvas.itemconfigure(self._walker_item, image=frames[self._walker_frame % len(frames)])
+
+        self.composer.configure(bg=p["bg_card"], highlightbackground=p["plasma"])
+        self.input_box.configure(bg=p["bg_input"], fg=p["text"], insertbackground=p["plasma"])
+        self.btns.configure(bg=p["bg_card"])
+        self.mic_btn.configure(bg=p["mic_bg"], fg=p["text"], activebackground=p["plasma"], activeforeground=p["dark"])
+        self.send_btn.configure(bg=p["plasma"], fg=p["dark"], activebackground=p["plasma_soft"], activeforeground=p["dark"])
+
+        self._style_pills()
+        self._render_history()
+        self._reload_chat_messages()
+        self._set_walker_status("Light Fury!" if self.theme == "light" else "Night Fury!", "happy", ticks=14)
 
     def _toggle_mute(self) -> None:
         self.muted = not self.muted

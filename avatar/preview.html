@@ -3,51 +3,105 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Toothless — HTTYD Arcade Preview</title>
+  <title>Toothless — Night Fury Arcade</title>
   <style>
     :root {
       --bg: #070b14;
+      --bg-grad-1: rgba(56, 189, 248, 0.16);
+      --bg-grad-2: rgba(30, 64, 175, 0.22);
+      --cabinet-top: #0d1629;
+      --cabinet-bottom: #070d19;
       --panel: #0e1628;
-      --border: #1e90ff;
+      --bubble-bg: rgba(10, 18, 34, 0.95);
+      --pill-bg: rgba(14, 22, 40, 0.9);
+      --stage-bg: radial-gradient(circle at 50% 60%, #10203a 0%, #050a14 70%, #02050b 100%);
+      --meter-bg: #0b1222;
+      --meter-fill: linear-gradient(90deg, #0284c7, #38bdf8, #7dd3fc);
+      --btn-bg: #0f1b33;
+      --btn-hover: #172a4f;
+      --btn-active-fg: #061020;
+      --border: rgba(56, 189, 248, 0.45);
       --plasma: #38bdf8;
       --glow: rgba(56, 189, 248, 0.45);
       --gold: #fbbf24;
       --danger: #fb7185;
       --ok: #34d399;
       --text: #e2f1ff;
+      --text-muted: #93c5fd;
+      --tag-fg: #07101f;
+      --theme-ease: cubic-bezier(0.22, 1, 0.36, 1);
     }
+
+    :root[data-theme="light"] {
+      --bg: #e6f1fb;
+      --bg-grad-1: rgba(56, 189, 248, 0.22);
+      --bg-grad-2: rgba(186, 230, 253, 0.55);
+      --cabinet-top: #fafdff;
+      --cabinet-bottom: #eef6fd;
+      --panel: #f4f9fe;
+      --bubble-bg: #ffffff;
+      --pill-bg: #e0effb;
+      --stage-bg: radial-gradient(circle at 50% 60%, #cfe6f7 0%, #e7f3fc 60%, #c1ddf4 100%);
+      --meter-bg: #dcebf9;
+      --meter-fill: linear-gradient(90deg, #0369a1, #0284c7, #38bdf8);
+      --btn-bg: #dcebf9;
+      --btn-hover: #c5dff6;
+      --btn-active-fg: #ffffff;
+      --border: #93b8d9;
+      --plasma: #0369a1;
+      --glow: rgba(3, 105, 161, 0.22);
+      --gold: #b45309;
+      --danger: #be123c;
+      --ok: #047857;
+      --text: #0f172a;
+      --text-muted: #475569;
+      --tag-fg: #ffffff;
+    }
+
     * { box-sizing: border-box; }
+
     body {
       margin: 0;
       min-height: 100vh;
       font-family: "Trebuchet MS", "Segoe UI", sans-serif;
       background:
-        radial-gradient(circle at 20% 15%, rgba(56, 189, 248, 0.16), transparent 40%),
-        radial-gradient(circle at 80% 85%, rgba(30, 64, 175, 0.22), transparent 45%),
+        radial-gradient(circle at 20% 15%, var(--bg-grad-1), transparent 40%),
+        radial-gradient(circle at 80% 85%, var(--bg-grad-2), transparent 45%),
         var(--bg);
       color: var(--text);
       display: grid;
       place-items: center;
       padding: 20px;
+      transition:
+        background-color 0.38s var(--theme-ease),
+        color 0.38s var(--theme-ease);
     }
+
     .cabinet {
-      width: min(820px, 100%);
-      background: linear-gradient(180deg, #0d1629 0%, #070d19 100%);
+      width: min(840px, 100%);
+      background: linear-gradient(180deg, var(--cabinet-top) 0%, var(--cabinet-bottom) 100%);
       border: 2px solid var(--plasma);
       border-radius: 18px;
-      box-shadow: 0 0 28px var(--glow), inset 0 0 18px rgba(56, 189, 248, 0.15);
+      box-shadow: 0 0 28px var(--glow), inset 0 0 18px rgba(56, 189, 248, 0.12);
       padding: 18px;
+      transition:
+        background-color 0.38s var(--theme-ease),
+        border-color 0.38s var(--theme-ease),
+        box-shadow 0.38s var(--theme-ease);
     }
+
     .topbar {
       display: flex;
       justify-content: space-between;
       align-items: center;
       flex-wrap: wrap;
       gap: 10px;
-      border-bottom: 1px dashed rgba(56, 189, 248, 0.35);
+      border-bottom: 1px dashed var(--border);
       padding-bottom: 12px;
       margin-bottom: 16px;
+      transition: border-color 0.38s var(--theme-ease);
     }
+
     .title {
       font-size: 20px;
       font-weight: 800;
@@ -55,105 +109,249 @@
       text-transform: uppercase;
       color: var(--plasma);
       text-shadow: 0 0 10px var(--glow);
+      transition: color 0.38s var(--theme-ease), text-shadow 0.38s var(--theme-ease);
     }
+
+    .hud-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
     .hud {
       display: flex;
-      gap: 10px;
+      flex-wrap: wrap;
+      gap: 8px;
       font-size: 12px;
       font-weight: 700;
       text-transform: uppercase;
     }
+
     .pill {
       padding: 5px 10px;
       border-radius: 999px;
-      border: 1px solid rgba(56, 189, 248, 0.5);
-      background: rgba(14, 22, 40, 0.9);
+      border: 1px solid var(--border);
+      background: var(--pill-bg);
+      color: var(--text);
+      transition:
+        background-color 0.38s var(--theme-ease),
+        border-color 0.38s var(--theme-ease),
+        color 0.38s var(--theme-ease);
     }
-    .pill.gold { border-color: var(--gold); color: var(--gold); }
+
+    .pill.gold {
+      border-color: var(--gold);
+      color: var(--gold);
+    }
+
+    /* Animated Light-Fury / Night-Fury Switch */
+    .theme-toggle {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 4px 10px 4px 5px;
+      border-radius: 999px;
+      border: 1px solid var(--plasma);
+      background: var(--btn-bg);
+      color: var(--text);
+      font-size: 11px;
+      font-weight: 800;
+      letter-spacing: 0.7px;
+      text-transform: uppercase;
+      cursor: pointer;
+      transition:
+        background-color 0.38s var(--theme-ease),
+        border-color 0.38s var(--theme-ease),
+        color 0.38s var(--theme-ease),
+        box-shadow 0.25s var(--theme-ease),
+        transform 0.15s var(--theme-ease);
+    }
+
+    .theme-toggle:hover {
+      background: var(--btn-hover);
+      box-shadow: 0 0 12px var(--glow);
+      transform: translateY(-1px);
+    }
+
+    .theme-toggle:focus-visible,
+    #controls button:focus-visible {
+      outline: 2px solid var(--plasma);
+      outline-offset: 2px;
+    }
+
+    .toggle-track {
+      position: relative;
+      width: 38px;
+      height: 20px;
+      border-radius: 999px;
+      background: rgba(56, 189, 248, 0.22);
+      border: 1px solid var(--border);
+      display: inline-flex;
+      align-items: center;
+      padding: 2px;
+      transition:
+        background-color 0.38s var(--theme-ease),
+        border-color 0.38s var(--theme-ease);
+    }
+
+    .toggle-thumb {
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--plasma);
+      box-shadow: 0 0 8px var(--glow);
+      display: grid;
+      place-items: center;
+      color: var(--tag-fg);
+      transform: translateX(0);
+      transition:
+        transform 0.38s var(--theme-ease),
+        background-color 0.38s var(--theme-ease),
+        box-shadow 0.38s var(--theme-ease);
+    }
+
+    :root[data-theme="light"] .toggle-thumb {
+      transform: translateX(18px);
+    }
+
+    .toggle-thumb svg {
+      width: 10px;
+      height: 10px;
+      display: block;
+    }
+
+    .icon-sun { display: none; }
+    .icon-moon { display: block; }
+    :root[data-theme="light"] .icon-sun { display: block; }
+    :root[data-theme="light"] .icon-moon { display: none; }
+
     .stage {
       display: grid;
       grid-template-columns: 240px 1fr;
       gap: 18px;
       align-items: center;
     }
-    @media (max-width: 640px) { .stage { grid-template-columns: 1fr; } }
+
+    @media (max-width: 640px) {
+      .stage { grid-template-columns: 1fr; }
+    }
+
     .avatar-box {
       aspect-ratio: 1 / 1;
       border-radius: 16px;
-      background: #000;
-      border: 2px solid rgba(56, 189, 248, 0.45);
-      box-shadow: inset 0 0 24px rgba(56, 189, 248, 0.25);
+      background: var(--stage-bg);
+      border: 2px solid var(--border);
+      box-shadow: inset 0 0 24px var(--glow);
       display: grid;
       place-items: center;
       overflow: hidden;
       position: relative;
+      transition:
+        border-color 0.38s var(--theme-ease),
+        box-shadow 0.38s var(--theme-ease);
     }
+
     .sprite {
-      width: 100%;
-      height: 100%;
-      background-image: url("./assets/sprite_sheet.jpg");
+      width: 192px;
+      height: 192px;
+      image-rendering: pixelated;
       background-repeat: no-repeat;
-      background-size: 800% 500%;
+      background-size: calc(var(--frames, 5) * 100%) 100%;
       background-position: 0% 0%;
-      transition: transform 0.2s ease, filter 0.2s ease;
+      transition: opacity 0.18s ease, transform 0.2s ease;
     }
-    .sprite.bounce { animation: hop 0.6s ease-in-out infinite alternate; }
-    @keyframes hop { from { transform: translateY(0); } to { transform: translateY(-6px); } }
+
+    .sprite.swapping {
+      opacity: 0.4;
+      transform: scale(0.96);
+    }
+
+    .sprite.bounce {
+      animation: hop 0.7s ease-in-out infinite alternate;
+    }
+
+    @keyframes hop {
+      from { transform: translateY(0); }
+      to { transform: translateY(-5px); }
+    }
+
     .bubble {
-      background: rgba(10, 18, 34, 0.95);
+      background: var(--bubble-bg);
       border: 2px solid var(--plasma);
       border-radius: 14px;
       padding: 14px 16px;
-      box-shadow: 0 0 18px rgba(56, 189, 248, 0.25);
+      box-shadow: 0 0 18px var(--glow);
+      transition:
+        background-color 0.38s var(--theme-ease),
+        border-color 0.38s var(--theme-ease),
+        box-shadow 0.38s var(--theme-ease);
     }
+
     .mood-tag {
       display: inline-block;
       font-size: 11px;
       font-weight: 800;
       letter-spacing: 1px;
       text-transform: uppercase;
-      color: #07101f;
+      color: var(--tag-fg);
       background: var(--plasma);
       padding: 3px 8px;
       border-radius: 6px;
       margin-bottom: 8px;
+      transition:
+        background-color 0.38s var(--theme-ease),
+        color 0.38s var(--theme-ease);
     }
+
     .reply {
       font-size: 15px;
       line-height: 1.5;
       margin: 0 0 12px;
       min-height: 46px;
+      color: var(--text);
+      transition: color 0.38s var(--theme-ease);
     }
+
     .meter-wrap { margin-bottom: 14px; }
+
     .meter-label {
       display: flex;
       justify-content: space-between;
       font-size: 11px;
-      opacity: 0.85;
+      color: var(--text-muted);
       margin-bottom: 4px;
+      transition: color 0.38s var(--theme-ease);
     }
+
     .meter {
       height: 10px;
       border-radius: 999px;
-      background: #0b1222;
-      border: 1px solid rgba(56, 189, 248, 0.4);
+      background: var(--meter-bg);
+      border: 1px solid var(--border);
       overflow: hidden;
+      transition:
+        background-color 0.38s var(--theme-ease),
+        border-color 0.38s var(--theme-ease);
     }
+
     .meter > div {
       height: 100%;
       width: 24%;
-      background: linear-gradient(90deg, #0284c7, #38bdf8, #7dd3fc);
+      background: var(--meter-fill);
       box-shadow: 0 0 10px var(--plasma);
     }
+
     .controls {
       display: flex;
       flex-wrap: wrap;
       gap: 8px;
     }
-    button {
+
+    #controls button {
       cursor: pointer;
       border: 1px solid var(--plasma);
-      background: #0f1b33;
+      background: var(--btn-bg);
       color: var(--text);
       padding: 8px 12px;
       border-radius: 10px;
@@ -161,33 +359,76 @@
       font-weight: 700;
       text-transform: uppercase;
       letter-spacing: 0.6px;
-      transition: transform 0.1s ease, box-shadow 0.15s ease, background 0.15s ease;
+      transition:
+        transform 0.1s ease,
+        box-shadow 0.15s ease,
+        background-color 0.25s var(--theme-ease),
+        border-color 0.38s var(--theme-ease),
+        color 0.25s var(--theme-ease);
     }
-    button:hover {
-      background: #172a4f;
+
+    #controls button:hover {
+      background: var(--btn-hover);
       box-shadow: 0 0 12px var(--glow);
       transform: translateY(-1px);
     }
-    button.active {
+
+    #controls button.active {
       background: var(--plasma);
-      color: #061020;
+      color: var(--btn-active-fg);
     }
+
     .note {
       margin-top: 14px;
       font-size: 12px;
-      opacity: 0.72;
+      color: var(--text-muted);
       text-align: center;
+      transition: color 0.38s var(--theme-ease);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *, *::before, *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+      }
+      .sprite.bounce {
+        animation: none;
+      }
     }
   </style>
 </head>
 <body>
   <div class="cabinet">
     <div class="topbar">
-      <div class="title">Toothless // Night Fury Arcade</div>
-      <div class="hud">
-        <span class="pill gold">LVL 3 • 420 XP</span>
-        <span class="pill">Streak: 5 Days</span>
-        <span class="pill">Mode: Socratic</span>
+      <div id="brandTitle" class="title">Toothless // Night Fury Arcade</div>
+      <div class="hud-group">
+        <div class="hud">
+          <span class="pill gold">LVL 3 • 420 XP</span>
+          <span class="pill">Streak: 5 Days</span>
+          <span class="pill">Mode: Socratic</span>
+        </div>
+        <button
+          id="themeToggle"
+          class="theme-toggle"
+          type="button"
+          role="switch"
+          aria-checked="false"
+          aria-label="Toggle Light Fury light mode"
+        >
+          <span class="toggle-track" aria-hidden="true">
+            <span class="toggle-thumb">
+              <svg class="icon-moon" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+              </svg>
+              <svg class="icon-sun" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                <circle cx="12" cy="12" r="4"/>
+                <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"/>
+              </svg>
+            </span>
+          </span>
+          <span id="themeLabel">Night Fury</span>
+        </button>
       </div>
     </div>
 
@@ -198,11 +439,11 @@
 
       <div>
         <div class="bubble">
-          <span id="moodTag" class="mood-tag">IDLE</span>
-          <p id="reply" class="reply">Hey! Ready to hunt some C++ and Python bugs today?</p>
+          <span id="moodTag" class="mood-tag">Idle</span>
+          <p id="reply" class="reply">Watching your VS Code... press a mood button to test my reactions!</p>
           <div class="meter-wrap">
             <div class="meter-label">
-              <span>PLASMA TOKENS (TODAY)</span>
+              <span id="meterTitle">PLASMA TOKENS (TODAY)</span>
               <span>24,180 / 100,000 (24%)</span>
             </div>
             <div class="meter"><div></div></div>
@@ -213,24 +454,120 @@
     </div>
 
     <p class="note">
-      Preview only (no Node.js or API key needed). Next step: slice the sprite sheet into transparent PNGs &amp; wire up the desktop popup.
+      Preview only (128px transparent Nightscale &amp; Light-Fury sprite strips, persisted theme preference).
     </p>
   </div>
 
   <script>
+    const THEME_KEY = "toothless-theme";
     const moods = [
-      { id: "idle", label: "Idle", pos: "0% 0%", size: "800% 500%", text: "Watching your VS Code... press a mood button to test my reactions!", freq: [320, 440] },
-      { id: "happy", label: "Happy / Win", pos: "14.28% 25%", size: "800% 500%", text: "No bugs! +15 XP! *excited dragon chirp*", freq: [520, 680, 820] },
-      { id: "thinking", label: "Thinking", pos: "28.57% 100%", size: "800% 500%", text: "Charging plasma orb... evaluating your tokens and logic...", freq: [160, 210] },
-      { id: "hint", label: "Hint ?", pos: "42.85% 25%", size: "800% 500%", text: "Psst... check line 12. Are you sure that loop stops when you think?", freq: [390, 480] },
-      { id: "error", label: "Bug Alert!", pos: "71.42% 25%", size: "800% 500%", text: "Grrr! Missing semicolon / indentation dragon strike!", freq: [190, 130] },
-      { id: "sleep", label: "Sleeping", pos: "20% 50%", size: "600% 500%", text: "Zzz... wake me when you open C++ or Python again.", freq: [140, 110] },
+      { id: "idle", label: "Idle", strip: "idle_128px_5f.png", frames: 5, fps: 3.5, text: "Watching your VS Code... press a mood button to test my reactions!", freq: [320, 440] },
+      { id: "happy", label: "Happy / Win", strip: "happy_128px_4f.png", frames: 4, fps: 6, text: "No bugs! +15 XP! *excited dragon chirp*", freq: [520, 680, 820] },
+      { id: "thinking", label: "Thinking", strip: "thinking_128px_4f.png", frames: 4, fps: 4, text: "Charging plasma orb... evaluating your tokens and logic...", freq: [160, 210] },
+      { id: "hint", label: "Hint ?", strip: "silly_128px_5f.png", frames: 5, fps: 5, text: "Psst... check line 12. Are you sure that loop stops when you think?", freq: [390, 480] },
+      { id: "error", label: "Bug Alert!", strip: "angry_128px_4f.png", frames: 4, fps: 6, text: "Grrr! Missing semicolon / indentation dragon strike!", freq: [190, 130] },
+      { id: "sleep", label: "Sleeping", strip: "sleep_128px_5f.png", frames: 5, fps: 2.5, text: "Zzz... wake me when you open C++ or Python again.", freq: [140, 110] },
     ];
 
     const sprite = document.getElementById("sprite");
     const moodTag = document.getElementById("moodTag");
     const reply = document.getElementById("reply");
     const controls = document.getElementById("controls");
+    const themeToggle = document.getElementById("themeToggle");
+    const themeLabel = document.getElementById("themeLabel");
+    const brandTitle = document.getElementById("brandTitle");
+    const meterTitle = document.getElementById("meterTitle");
+    const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+
+    const imageCache = new Map();
+    let currentTheme = "dark";
+    let currentMood = moods[0];
+    let frameIndex = 0;
+    let animTimer = null;
+
+    function getStripUrl(theme, stripFile) {
+      const folder = theme === "light" ? "light-fury" : "nightscale";
+      return `./assets/${folder}/strips/${stripFile}`;
+    }
+
+    function preloadThemeStrips(theme) {
+      moods.forEach((m) => {
+        const url = getStripUrl(theme, m.strip);
+        if (!imageCache.has(url)) {
+          const img = new Image();
+          img.src = url;
+          imageCache.set(url, img);
+        }
+      });
+    }
+
+    function renderFrame() {
+      const total = currentMood.frames;
+      if (total <= 1) {
+        sprite.style.backgroundPosition = "0% 0%";
+        return;
+      }
+      const idx = frameIndex % total;
+      const pct = (idx / (total - 1)) * 100;
+      sprite.style.backgroundPosition = `${pct}% 0%`;
+    }
+
+    function startStripAnimation() {
+      if (animTimer !== null) {
+        clearInterval(animTimer);
+        animTimer = null;
+      }
+      frameIndex = 0;
+      renderFrame();
+      if (reducedMotionQuery.matches) return;
+      const intervalMs = Math.max(80, Math.round(1000 / currentMood.fps));
+      animTimer = setInterval(() => {
+        frameIndex = (frameIndex + 1) % currentMood.frames;
+        renderFrame();
+      }, intervalMs);
+    }
+
+    function applySprite(mood, theme, withSwapEffect) {
+      const url = getStripUrl(theme, mood.strip);
+      preloadThemeStrips(theme);
+      sprite.style.setProperty("--frames", String(mood.frames));
+      if (withSwapEffect && !reducedMotionQuery.matches) {
+        sprite.classList.add("swapping");
+        setTimeout(() => {
+          sprite.style.backgroundImage = `url("${url}")`;
+          startStripAnimation();
+          sprite.classList.remove("swapping");
+        }, 90);
+      } else {
+        sprite.style.backgroundImage = `url("${url}")`;
+        startStripAnimation();
+      }
+    }
+
+    function applyTheme(theme, persist = true, animateSprite = false) {
+      currentTheme = theme === "light" ? "light" : "dark";
+      if (currentTheme === "light") {
+        document.documentElement.setAttribute("data-theme", "light");
+        themeToggle.setAttribute("aria-checked", "true");
+        themeLabel.textContent = "Light Fury";
+        brandTitle.textContent = "Toothless // Light Fury Arcade";
+        meterTitle.textContent = "GLACIAL TOKENS (TODAY)";
+        document.title = "Toothless — Light Fury Arcade";
+      } else {
+        document.documentElement.removeAttribute("data-theme");
+        themeToggle.setAttribute("aria-checked", "false");
+        themeLabel.textContent = "Night Fury";
+        brandTitle.textContent = "Toothless // Night Fury Arcade";
+        meterTitle.textContent = "PLASMA TOKENS (TODAY)";
+        document.title = "Toothless — Night Fury Arcade";
+      }
+      if (persist) {
+        try {
+          localStorage.setItem(THEME_KEY, currentTheme);
+        } catch {}
+      }
+      applySprite(currentMood, currentTheme, animateSprite);
+    }
 
     function playDragonBeep(freqs) {
       try {
@@ -253,19 +590,37 @@
 
     moods.forEach((m, idx) => {
       const btn = document.createElement("button");
+      btn.type = "button";
       btn.textContent = m.label;
       if (idx === 0) btn.classList.add("active");
       btn.onclick = () => {
-        document.querySelectorAll("button").forEach(b => b.classList.remove("active"));
+        controls.querySelectorAll("button").forEach(b => b.classList.remove("active"));
         btn.classList.add("active");
-        sprite.style.backgroundSize = m.size;
-        sprite.style.backgroundPosition = m.pos;
+        currentMood = m;
         moodTag.textContent = m.label;
         reply.textContent = m.text;
+        applySprite(m, currentTheme, false);
         playDragonBeep(m.freq);
       };
       controls.appendChild(btn);
     });
+
+    themeToggle.addEventListener("click", () => {
+      const next = currentTheme === "light" ? "dark" : "light";
+      applyTheme(next, true, true);
+    });
+
+    reducedMotionQuery.addEventListener("change", () => {
+      startStripAnimation();
+    });
+
+    // Initialize persisted theme and pre-warm opposite theme cache lazily
+    let savedTheme = "dark";
+    try {
+      if (localStorage.getItem(THEME_KEY) === "light") savedTheme = "light";
+    } catch {}
+    applyTheme(savedTheme, false, false);
+    setTimeout(() => preloadThemeStrips(savedTheme === "light" ? "dark" : "light"), 400);
   </script>
 </body>
 </html>

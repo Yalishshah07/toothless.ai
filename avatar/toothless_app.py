@@ -26,6 +26,8 @@ from pathlib import Path
 import numpy as np
 from PIL import Image, ImageOps, ImageTk
 
+from theme_config import PET_THEMES, get_strips_dir, load_theme, save_theme
+
 try:
     import websockets
 except ImportError:
@@ -37,22 +39,11 @@ except ImportError:
     winsound = None
 
 APP_DIR = Path(__file__).resolve().parent
-STRIPS_DIR = APP_DIR / "assets" / "nightscale" / "strips"
 STUDIO_PATH = APP_DIR / "toothless_studio.py"
 API_URL = os.getenv("TOOTHLESS_API_URL", "http://127.0.0.1:8765")
 WS_URL = API_URL.replace("http://", "ws://").replace("https://", "wss://").rstrip("/") + "/ws"
 
 CHROMA_KEY = "#010203"
-
-# HTTYD Night Fury Arcade palette
-BG_PANEL = "#091121"
-BG_INPUT = "#0e1a33"
-BORDER_PLASMA = "#38bdf8"
-TEXT_MAIN = "#e2f1ff"
-TEXT_MUTED = "#7dd3fc"
-BTN_BG = "#102240"
-BTN_HOVER = "#38bdf8"
-BTN_DARK = "#06101f"
 
 IDLE_SECONDS_TO_ROAM = 60
 IDLE_SECONDS_TO_SLEEP = 180
@@ -102,6 +93,7 @@ def play_sfx(tones: list[tuple[int, int]], muted: bool) -> None:
 
 
 def _load_strip(
+    strips_dir: Path,
     filename: str,
     frames: int,
     size: int = SPRITE_SIZE,
@@ -109,7 +101,7 @@ def _load_strip(
     trim_right_empty: bool = False,
 ) -> list[ImageTk.PhotoImage]:
     """Slice a horizontal 128px sprite strip into crisp chroma-keyed PhotoImages."""
-    path = STRIPS_DIR / filename
+    path = strips_dir / filename
     if not path.exists():
         return []
     sheet = Image.open(path).convert("RGBA")
@@ -151,6 +143,7 @@ class ToothlessPet:
         self.sw = self.root.winfo_screenwidth()
         self.sh = self.root.winfo_screenheight()
 
+        self.theme = load_theme()
         self.muted = False
         self.sleeping = False
         self.auto_sleeping = False
@@ -167,39 +160,51 @@ class ToothlessPet:
         self.roam_dx = -4.5
         self.roam_dy = -1.5
 
-        self._strips: dict[str, list[ImageTk.PhotoImage]] = {}
+        self._theme_strips: dict[str, dict[str, list[ImageTk.PhotoImage]]] = {}
+        self._strips: dict[str, list[ImageTk.PhotoImage]] = self._get_strips(self.theme)
+        self._last_toast_msg = ""
         self._frame_idx = 0
         self._hide_after_id: str | None = None
         self._reply_after_id: str | None = None
         self._drag_y_offset = 0
 
-        self._load_all_strips()
         self._build_ui()
         self._snap_to_edge(peeking=True)
         self._animate_sprite()
         self._start_idle_watcher()
         self._start_ws_listener()
 
-    def _load_all_strips(self) -> None:
+    def _pal(self) -> dict[str, str]:
+        return PET_THEMES[self.theme]
+
+    def _get_strips(self, theme: str) -> dict[str, list[ImageTk.PhotoImage]]:
+        if theme in self._theme_strips:
+            return self._theme_strips[theme]
+        strips_dir = get_strips_dir(theme)
         # Mirror peek_side so Toothless peeks cleanly from the RIGHT screen border
-        self._strips["peek"] = _load_strip("peek_side_128px_4f.png", 4, flip=True, trim_right_empty=True)
-        self._strips["idle"] = _load_strip("idle_128px_5f.png", 5)
-        self._strips["happy"] = _load_strip("happy_128px_4f.png", 4)
-        self._strips["thinking"] = _load_strip("thinking_128px_4f.png", 4)
-        self._strips["hint"] = _load_strip("silly_128px_5f.png", 5)
-        self._strips["error"] = _load_strip("angry_128px_4f.png", 4)
-        self._strips["sad"] = _load_strip("sad_128px_4f.png", 4)
-        self._strips["sleep"] = _load_strip("sleep_128px_5f.png", 5)
-        self._strips["run_r"] = _load_strip("run_128px_4f.png", 4, flip=False)
-        self._strips["run_l"] = _load_strip("run_128px_4f.png", 4, flip=True)
-        self._strips["zoom_r"] = _load_strip("zoomies_128px_4f.png", 4, flip=False)
-        self._strips["zoom_l"] = _load_strip("zoomies_128px_4f.png", 4, flip=True)
+        loaded: dict[str, list[ImageTk.PhotoImage]] = {
+            "peek": _load_strip(strips_dir, "peek_side_128px_4f.png", 4, flip=True, trim_right_empty=True),
+            "idle": _load_strip(strips_dir, "idle_128px_5f.png", 5),
+            "happy": _load_strip(strips_dir, "happy_128px_4f.png", 4),
+            "thinking": _load_strip(strips_dir, "thinking_128px_4f.png", 4),
+            "hint": _load_strip(strips_dir, "silly_128px_5f.png", 5),
+            "error": _load_strip(strips_dir, "angry_128px_4f.png", 4),
+            "sad": _load_strip(strips_dir, "sad_128px_4f.png", 4),
+            "sleep": _load_strip(strips_dir, "sleep_128px_5f.png", 5),
+            "run_r": _load_strip(strips_dir, "run_128px_4f.png", 4, flip=False),
+            "run_l": _load_strip(strips_dir, "run_128px_4f.png", 4, flip=True),
+            "zoom_r": _load_strip(strips_dir, "zoomies_128px_4f.png", 4, flip=False),
+            "zoom_l": _load_strip(strips_dir, "zoomies_128px_4f.png", 4, flip=True),
+        }
+        self._theme_strips[theme] = loaded
+        return loaded
 
     def _build_ui(self) -> None:
+        p = self._pal()
         self.wrapper = tk.Frame(self.root, bg=CHROMA_KEY)
         self.wrapper.pack(padx=2, pady=2)
 
-        # Puffy Night Fury Thought Cloud
+        # Puffy Thought Cloud
         self.cloud_canvas = tk.Canvas(
             self.wrapper,
             width=260,
@@ -214,8 +219,8 @@ class ToothlessPet:
         # Compact hover prompt bar
         self.bar = tk.Frame(
             self.wrapper,
-            bg=BG_PANEL,
-            highlightbackground=BORDER_PLASMA,
+            bg=p["bg_panel"],
+            highlightbackground=p["border"],
             highlightthickness=2,
             padx=6,
             pady=5,
@@ -224,9 +229,9 @@ class ToothlessPet:
         self.entry = tk.Entry(
             self.bar,
             width=19,
-            bg=BG_INPUT,
-            fg=TEXT_MUTED,
-            insertbackground=BORDER_PLASMA,
+            bg=p["bg_input"],
+            fg=p["text_muted"],
+            insertbackground=p["border"],
             relief="flat",
             font=("Segoe UI", 8),
         )
@@ -241,6 +246,9 @@ class ToothlessPet:
 
         self.app_btn = self._make_btn("⊞", self._open_studio)
         self.app_btn.pack(side="left", padx=1)
+
+        self.theme_btn = self._make_btn("☀" if self.theme == "dark" else "☾", self._toggle_theme)
+        self.theme_btn.pack(side="left", padx=1)
 
         self.mute_btn = self._make_btn("🔊", self._toggle_mute)
         self.mute_btn.pack(side="left", padx=1)
@@ -267,6 +275,7 @@ class ToothlessPet:
             self.entry,
             self.mic_btn,
             self.app_btn,
+            self.theme_btn,
             self.mute_btn,
             self.close_btn,
         ):
@@ -276,26 +285,32 @@ class ToothlessPet:
         self.menu = tk.Menu(
             self.root,
             tearoff=0,
-            bg=BG_PANEL,
-            fg=TEXT_MAIN,
-            activebackground=BTN_HOVER,
-            activeforeground=BTN_DARK,
+            bg=p["bg_panel"],
+            fg=p["text_main"],
+            activebackground=p["btn_hover"],
+            activeforeground=p["btn_active_fg"],
         )
         self.menu.add_command(label="Open Toothless App", command=self._open_studio)
+        self.menu.add_command(
+            label="Switch to Light Fury Mode" if self.theme == "dark" else "Switch to Night Fury Mode",
+            command=self._toggle_theme,
+        )
+        self._theme_menu_idx = self.menu.index("end")
         self.menu.add_command(label="Toggle Sleep", command=self._toggle_sleep)
         self.menu.add_command(label="Toggle Mute", command=self._toggle_mute)
         self.menu.add_separator()
         self.menu.add_command(label="Quit Toothless", command=self.root.destroy)
 
     def _make_btn(self, text: str, cmd: object) -> tk.Button:
+        p = self._pal()
         return tk.Button(
             self.bar,
             text=text,
             command=cmd,  # type: ignore[arg-type]
-            bg=BTN_BG,
-            fg=TEXT_MAIN,
-            activebackground=BTN_HOVER,
-            activeforeground=BTN_DARK,
+            bg=p["btn_bg"],
+            fg=p["text_main"],
+            activebackground=p["btn_hover"],
+            activeforeground=p["btn_active_fg"],
             relief="flat",
             bd=0,
             font=("Segoe UI", 8),
@@ -394,9 +409,10 @@ class ToothlessPet:
             self._snap_to_edge(peeking=True)
 
     def _draw_thought_cloud(self, message: str) -> None:
+        p = self._pal()
         c = self.cloud_canvas
         c.delete("all")
-        tmp = c.create_text(130, 44, text=message, width=190, font=("Segoe UI", 8), justify="center", fill=TEXT_MAIN)
+        tmp = c.create_text(130, 44, text=message, width=190, font=("Segoe UI", 8), justify="center", fill=p["text_main"])
         bbox = c.bbox(tmp)
         text_h = (bbox[3] - bbox[1]) if bbox else 32
         c.delete(tmp)
@@ -417,21 +433,22 @@ class ToothlessPet:
             (x0 + 138, y1 - 26, x1 - 16, y1 + 8),
         ]
         for px0, py0, px1, py1 in puffs:
-            c.create_oval(px0 - 2, py0 - 2, px1 + 2, py1 + 2, fill=BORDER_PLASMA, outline="")
-        c.create_rectangle(x0 + 10, y0 + 8, x1 - 10, y1 - 8, fill=BORDER_PLASMA, outline="")
+            c.create_oval(px0 - 2, py0 - 2, px1 + 2, py1 + 2, fill=p["border"], outline="")
+        c.create_rectangle(x0 + 10, y0 + 8, x1 - 10, y1 - 8, fill=p["border"], outline="")
         for px0, py0, px1, py1 in puffs:
-            c.create_oval(px0, py0, px1, py1, fill=BG_PANEL, outline="")
-        c.create_rectangle(x0 + 10, y0 + 8, x1 - 10, y1 - 8, fill=BG_PANEL, outline="")
+            c.create_oval(px0, py0, px1, py1, fill=p["bg_panel"], outline="")
+        c.create_rectangle(x0 + 10, y0 + 8, x1 - 10, y1 - 8, fill=p["bg_panel"], outline="")
 
-        c.create_oval(192, y1 + 5, 208, y1 + 19, fill=BG_PANEL, outline=BORDER_PLASMA, width=2)
-        c.create_oval(206, y1 + 19, 216, y1 + 28, fill=BG_PANEL, outline=BORDER_PLASMA, width=2)
+        c.create_oval(192, y1 + 5, 208, y1 + 19, fill=p["bg_panel"], outline=p["border"], width=2)
+        c.create_oval(206, y1 + 19, 216, y1 + 28, fill=p["bg_panel"], outline=p["border"], width=2)
 
-        c.create_text(x1 - 14, y0 + 8, text="×", fill=TEXT_MUTED, font=("Segoe UI", 9, "bold"))
-        c.create_text(130, (y0 + y1) // 2 + 2, text=message, width=190, fill=TEXT_MAIN, font=("Segoe UI", 8), justify="center")
+        c.create_text(x1 - 14, y0 + 8, text="×", fill=p["text_muted"], font=("Segoe UI", 9, "bold"))
+        c.create_text(130, (y0 + y1) // 2 + 2, text=message, width=190, fill=p["text_main"], font=("Segoe UI", 8), justify="center")
 
     def _show_toast(self, message: str, mood: str = "happy", ms: int = 6000) -> None:
         self.roaming = False
         self.returning = False
+        self._last_toast_msg = message
         self.mood = mood if mood in self._strips else "happy"
         self._draw_thought_cloud(message)
         if not self.reply_visible:
@@ -544,12 +561,12 @@ class ToothlessPet:
     def _on_entry_focus_in(self, _e: tk.Event) -> None:
         if self.entry.get() == "Write order...":
             self.entry.delete(0, "end")
-            self.entry.configure(fg=TEXT_MAIN)
+            self.entry.configure(fg=self._pal()["text_main"])
 
     def _on_entry_focus_out(self, _e: tk.Event) -> None:
         if not self.entry.get().strip():
             self.entry.insert(0, "Write order...")
-            self.entry.configure(fg=TEXT_MUTED)
+            self.entry.configure(fg=self._pal()["text_muted"])
         self._schedule_hide()
 
     def _on_send_order(self, _e: tk.Event | None = None) -> None:
@@ -605,6 +622,50 @@ class ToothlessPet:
         play_sfx([(380, 60), (540, 85)], self.muted)
         if STUDIO_PATH.exists():
             subprocess.Popen([sys.executable.replace("python.exe", "pythonw.exe"), str(STUDIO_PATH)])
+
+    def _toggle_theme(self) -> None:
+        self.theme = "light" if self.theme == "dark" else "dark"
+        save_theme(self.theme)
+        self._apply_theme()
+
+    def _apply_theme(self) -> None:
+        p = self._pal()
+        self._strips = self._get_strips(self.theme)
+
+        self.bar.configure(bg=p["bg_panel"], highlightbackground=p["border"])
+        is_placeholder = self.entry.get() == "Write order..."
+        self.entry.configure(
+            bg=p["bg_input"],
+            fg=p["text_muted"] if is_placeholder else p["text_main"],
+            insertbackground=p["border"],
+        )
+
+        self.theme_btn.configure(text="☀" if self.theme == "dark" else "☾")
+        for btn in (self.mic_btn, self.app_btn, self.theme_btn, self.mute_btn, self.close_btn):
+            btn.configure(
+                bg=p["btn_bg"],
+                fg=p["text_main"],
+                activebackground=p["btn_hover"],
+                activeforeground=p["btn_active_fg"],
+            )
+
+        self.menu.configure(
+            bg=p["bg_panel"],
+            fg=p["text_main"],
+            activebackground=p["btn_hover"],
+            activeforeground=p["btn_active_fg"],
+        )
+        self.menu.entryconfigure(
+            self._theme_menu_idx,
+            label="Switch to Light Fury Mode" if self.theme == "dark" else "Switch to Night Fury Mode",
+        )
+
+        if self.reply_visible and self._last_toast_msg:
+            self._draw_thought_cloud(self._last_toast_msg)
+
+        frames = self._strips.get(self._current_strip_key()) or self._strips.get("idle") or []
+        if frames:
+            self.sprite_label.configure(image=frames[self._frame_idx % len(frames)])
 
     def _toggle_mute(self) -> None:
         self.muted = not self.muted
